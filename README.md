@@ -111,8 +111,6 @@ Make sure you have installed:
 
 1. Clone the repository
 
-
-
 2. Create PostgreSQL Database
 
 Open PostgreSQL and execute:
