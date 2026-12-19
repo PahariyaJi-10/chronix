@@ -45,7 +45,7 @@ The project focuses on backend engineering concepts such as distributed systems,
 🛠️ Tech Stack
 
 Technology| Purpose
-Java 17| Backend programming
+Java 25| Backend programming
 Spring Boot| Backend framework
 Spring Data JPA| Database interaction
 PostgreSQL 17| Persistent storage
@@ -104,7 +104,7 @@ Prerequisites
 
 Make sure you have installed:
 
-- Java 17
+- Java 25
 - PostgreSQL 17
 - Maven
 - Git
