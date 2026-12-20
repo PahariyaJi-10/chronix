@@ -17,6 +17,40 @@ import static org.mockito.Mockito.*;
 @ExtendWith(MockitoExtension.class)
 class JobLockServiceTest {
 
+    @Test
+    void ownerCanRenewItsLock() {
+        when(jobLockRepository.renewLock(23L, "worker-A", 60L))
+                .thenReturn(1);
+
+        assertTrue(jobLockService.renewLock(23L, "worker-A"));
+    }
+
+    @Test
+    void workerCannotRenewAnotherWorkersLock() {
+        when(jobLockRepository.renewLock(23L, "worker-B", 60L))
+                .thenReturn(0);
+
+        assertFalse(jobLockService.renewLock(23L, "worker-B"));
+    }
+
+    @Test
+    void expiredLockCannotBeRenewed() {
+        when(jobLockRepository.renewLock(23L, "worker-A", 60L))
+                .thenReturn(0);
+
+        assertFalse(jobLockService.renewLock(23L, "worker-A"));
+    }
+
+    @Test
+    void invalidJobIdIsRejectedWhenRenewingLock() {
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> jobLockService.renewLock(0L, "worker-A")
+        );
+
+        verifyNoInteractions(jobLockRepository);
+    }
+
     @Mock
     private JobLockRepository jobLockRepository;
 

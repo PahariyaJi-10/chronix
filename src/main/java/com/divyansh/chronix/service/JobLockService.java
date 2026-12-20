@@ -1,3 +1,4 @@
+
 package com.divyansh.chronix.service;
 
 import com.divyansh.chronix.repository.JobLockRepository;
@@ -14,7 +15,6 @@ public class JobLockService {
     @Value("${chronix.job-lock.duration-seconds:60}")
     private long lockDurationSeconds;
 
-    
     public JobLockService(JobLockRepository jobLockRepository) {
         this.jobLockRepository = jobLockRepository;
     }
@@ -28,12 +28,7 @@ public class JobLockService {
     public boolean acquireLock(Long jobId, String workerId) {
 
         validateInputs(jobId, workerId);
-
-        if (lockDurationSeconds <= 0) {
-            throw new IllegalStateException(
-                    "Job lock duration must be positive"
-            );
-        }
+        validateLockDuration();
 
         LocalDateTime now = LocalDateTime.now();
         LocalDateTime expiresAt =
@@ -44,6 +39,26 @@ public class JobLockService {
                 workerId,
                 now,
                 expiresAt
+        );
+
+        return rowsAffected > 0;
+    }
+
+    /**
+     * Renews an active lock owned by this worker.
+     *
+     * @return true if renewed, false if the lock is expired
+     *         or does not belong to this worker.
+     */
+    public boolean renewLock(Long jobId, String workerId) {
+
+        validateInputs(jobId, workerId);
+        validateLockDuration();
+
+        int rowsAffected = jobLockRepository.renewLock(
+                jobId,
+                workerId,
+                lockDurationSeconds
         );
 
         return rowsAffected > 0;
@@ -64,6 +79,15 @@ public class JobLockService {
         );
 
         return rowsAffected > 0;
+    }
+
+    private void validateLockDuration() {
+
+        if (lockDurationSeconds <= 0) {
+            throw new IllegalStateException(
+                    "Job lock duration must be positive"
+            );
+        }
     }
 
     private void validateInputs(Long jobId, String workerId) {
