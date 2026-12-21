@@ -81,7 +81,7 @@ public class JobExecutor {
     @Async("chronixTaskExecutor")
     public void execute(Job job) {
 
-        // Step 1: Enforce the existing per-job concurrency limit.
+        // Step 1: Enforce the per-job concurrency limit.
         Integer maxConcurrent = job.getMaxConcurrentExecutions();
 
         if (maxConcurrent != null) {
@@ -117,7 +117,7 @@ public class JobExecutor {
             }
         }
 
-        // Step 2: Enforce the existing rate limit.
+        // Step 2: Enforce the rate limit.
         if (rateLimitService.isRateLimitExceeded(job)) {
 
             long delaySeconds =
@@ -143,8 +143,7 @@ public class JobExecutor {
             return;
         }
 
-        // Step 3: Acquire a distributed lock before executing.
-        // Every execution attempt gets a unique ownership token.
+        // Step 3: Acquire a distributed lock.
         String lockOwner =
                 workerId + ":" + UUID.randomUUID();
 
@@ -181,10 +180,8 @@ public class JobExecutor {
         Future<?> future = null;
         ScheduledFuture<?> renewalTask = null;
 
-        // Tracks whether this worker has lost lock ownership.
         AtomicBoolean lockLost = new AtomicBoolean(false);
 
-        // Allows the renewal thread to cancel the actual job work.
         AtomicReference<Future<?>> activeWorkFuture =
                 new AtomicReference<>();
 
@@ -219,7 +216,7 @@ public class JobExecutor {
 
             try {
 
-                // Step 5: Start automatic distributed lock renewal.
+                // Step 5: Automatically renew the distributed lock.
                 renewalTask = lockRenewalExecutor.scheduleWithFixedDelay(
                         () -> {
 
@@ -282,12 +279,27 @@ public class JobExecutor {
 
                     try {
 
-                        // Simulated job processing.
-                        Thread.sleep(5000);
+                        String payload = job.getPayload();
 
-                        if (job.getPayload() != null
-                                && job.getPayload()
-                                .equalsIgnoreCase("FAIL")) {
+                        // Simulate a job that exceeds its timeout.
+                        if (payload != null
+                                && payload.equalsIgnoreCase("TIMEOUT")) {
+
+                            Thread.sleep(
+                                    TimeUnit.SECONDS.toMillis(
+                                            timeoutSeconds + 5
+                                    )
+                            );
+
+                        } else {
+
+                            // Normal simulated processing.
+                            Thread.sleep(5000);
+                        }
+
+                        // Simulate a permanent job failure.
+                        if (payload != null
+                                && payload.equalsIgnoreCase("FAIL")) {
 
                             throw new RuntimeException(
                                     "Simulated job failure"
@@ -307,13 +319,13 @@ public class JobExecutor {
 
                 activeWorkFuture.set(future);
 
-                // Wait for the job to complete or time out.
+                // Wait for job completion or timeout.
                 future.get(
                         timeoutSeconds,
                         TimeUnit.SECONDS
                 );
 
-                // Do not mark a job successful after losing its lock.
+                // Never report success after losing lock ownership.
                 if (lockLost.get()) {
                     throw new CancellationException(
                             "Distributed lock ownership was lost"
@@ -406,13 +418,12 @@ public class JobExecutor {
 
         } finally {
 
-            // Step 7: Stop automatic lock renewal before releasing the lock.
+            // Step 7: Stop lock renewal before releasing the lock.
             if (renewalTask != null) {
                 renewalTask.cancel(false);
             }
 
-            // Step 8: Persist execution results and always attempt
-            // lock release, even if persistence throws an exception.
+            // Step 8: Persist results and release the distributed lock.
             try {
 
                 if (execution != null) {

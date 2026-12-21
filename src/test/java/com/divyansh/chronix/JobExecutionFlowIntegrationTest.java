@@ -248,7 +248,50 @@ void failedJobShouldRecoverAndCompleteOnRetry() throws Exception {
         cleanup(jobId);
     }
 }
+@Test
+void timedOutJobShouldFailAndReleaseLock() throws Exception {
 
+    Job job = createJob("Job Timeout Integration Test", "TIMEOUT");
+    Long jobId = job.getId();
+
+    try {
+
+        jobExecutor.execute(job);
+
+        JobExecution execution = waitForAttempt(jobId, 1);
+
+        assertEquals(JobStatus.FAILED, execution.getStatus());
+        assertNotNull(execution.getFinishedAt());
+
+        assertEquals(
+                "Job execution timed out after 10 seconds",
+                execution.getErrorMessage()
+        );
+
+        Job updatedJob = jobRepository.findById(jobId)
+                .orElseThrow();
+
+        assertEquals(JobStatus.PENDING, updatedJob.getStatus());
+        assertEquals(1, updatedJob.getRetryCount());
+
+        Integer dlqCount = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM dead_letter_jobs WHERE job_id = ?",
+                Integer.class,
+                jobId
+        );
+
+        assertEquals(0, dlqCount);
+
+        assertEquals(
+                0,
+                getLockCount(jobId),
+                "Distributed lock should be released after timeout"
+        );
+
+    } finally {
+        cleanup(jobId);
+    }
+}
     private Job createJob(String name, String payload) {
 
         Job job = new Job();
