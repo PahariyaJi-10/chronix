@@ -8,6 +8,7 @@ import com.divyansh.chronix.entity.ScheduleType;
 import com.divyansh.chronix.executor.JobExecutor;
 import com.divyansh.chronix.repository.JobExecutionRepository;
 import com.divyansh.chronix.repository.JobRepository;
+
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -15,6 +16,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -42,22 +44,13 @@ class JobExecutionFlowIntegrationTest {
         try {
             jobExecutor.execute(job);
 
-            JobExecution execution =
-                    waitForAttempt(jobId, 1);
+            JobExecution execution = waitForAttempt(jobId, 1);
 
             Job savedJob = jobRepository.findById(jobId)
                     .orElseThrow();
 
-            assertEquals(
-                    JobStatus.COMPLETED,
-                    savedJob.getStatus()
-            );
-
-            assertEquals(
-                    JobStatus.COMPLETED,
-                    execution.getStatus()
-            );
-
+            assertEquals(JobStatus.COMPLETED, savedJob.getStatus());
+            assertEquals(JobStatus.COMPLETED, execution.getStatus());
             assertNotNull(execution.getFinishedAt());
 
             assertEquals(
@@ -80,7 +73,6 @@ class JobExecutionFlowIntegrationTest {
 
         try {
 
-            // Execute the job three times.
             for (int attempt = 1; attempt <= 3; attempt++) {
 
                 Job currentJob = jobRepository.findById(jobId)
@@ -88,49 +80,32 @@ class JobExecutionFlowIntegrationTest {
 
                 jobExecutor.execute(currentJob);
 
-                JobExecution execution =
-                        waitForAttempt(jobId, attempt);
+                JobExecution execution = waitForAttempt(jobId, attempt);
 
-                assertEquals(
-                        JobStatus.FAILED,
-                        execution.getStatus()
-                );
-
-                assertEquals(
-                        attempt,
-                        execution.getAttemptNumber()
-                );
+                assertEquals(JobStatus.FAILED, execution.getStatus());
+                assertEquals(attempt, execution.getAttemptNumber());
 
                 Job updatedJob = jobRepository.findById(jobId)
                         .orElseThrow();
 
                 if (attempt < 3) {
-                    assertEquals(
-                            JobStatus.PENDING,
-                            updatedJob.getStatus()
-                    );
+                    assertEquals(JobStatus.PENDING, updatedJob.getStatus());
                 } else {
-                    assertEquals(
-                            JobStatus.FAILED,
-                            updatedJob.getStatus()
-                    );
+                    assertEquals(JobStatus.FAILED, updatedJob.getStatus());
                 }
             }
 
-            // Verify exactly three execution records.
             List<JobExecution> executions =
                     jobExecutionRepository
                             .findByJobIdOrderByStartedAtDesc(jobId);
 
             assertEquals(3, executions.size());
 
-            // Verify retry count.
             Job finalJob = jobRepository.findById(jobId)
                     .orElseThrow();
 
             assertEquals(3, finalJob.getRetryCount());
 
-            // Verify exactly one Dead-Letter Queue entry.
             Integer dlqCount = jdbcTemplate.queryForObject(
                     "SELECT COUNT(*) FROM dead_letter_jobs WHERE job_id = ?",
                     Integer.class,
@@ -139,7 +114,6 @@ class JobExecutionFlowIntegrationTest {
 
             assertEquals(1, dlqCount);
 
-            // Verify DLQ details.
             Integer attempts = jdbcTemplate.queryForObject(
                     "SELECT attempt_count FROM dead_letter_jobs WHERE job_id = ?",
                     Integer.class,
@@ -162,7 +136,6 @@ class JobExecutionFlowIntegrationTest {
             assertEquals("Simulated job failure", errorMessage);
             assertEquals("FAIL", payload);
 
-            // Verify the distributed lock was released.
             assertEquals(
                     0,
                     getLockCount(jobId),
@@ -174,124 +147,192 @@ class JobExecutionFlowIntegrationTest {
         }
     }
 
-@Test
-void failedJobShouldRecoverAndCompleteOnRetry() throws Exception {
+    @Test
+    void failedJobShouldRecoverAndCompleteOnRetry() throws Exception {
 
-    Job job = createJob("Transient Failure Recovery Test", "FAIL");
-    Long jobId = job.getId();
+        Job job = createJob("Transient Failure Recovery Test", "FAIL");
+        Long jobId = job.getId();
 
-    try {
+        try {
 
-        // First attempt: the job should fail.
-        jobExecutor.execute(job);
+            jobExecutor.execute(job);
 
-        JobExecution firstExecution =
-                waitForAttempt(jobId, 1);
+            JobExecution firstExecution = waitForAttempt(jobId, 1);
 
-        assertEquals(
-                JobStatus.FAILED,
-                firstExecution.getStatus()
-        );
+            assertEquals(JobStatus.FAILED, firstExecution.getStatus());
 
-        Job failedJob = jobRepository.findById(jobId)
-                .orElseThrow();
+            Job failedJob = jobRepository.findById(jobId)
+                    .orElseThrow();
 
-        assertEquals(JobStatus.PENDING, failedJob.getStatus());
-        assertEquals(1, failedJob.getRetryCount());
+            assertEquals(JobStatus.PENDING, failedJob.getStatus());
+            assertEquals(1, failedJob.getRetryCount());
 
-        // Simulate recovery before the next attempt.
-        failedJob.setPayload("SUCCESS");
-        jobRepository.saveAndFlush(failedJob);
+            failedJob.setPayload("SUCCESS");
+            jobRepository.saveAndFlush(failedJob);
 
-        // Second attempt: the job should now succeed.
-        Job retryJob = jobRepository.findById(jobId)
-                .orElseThrow();
+            Job retryJob = jobRepository.findById(jobId)
+                    .orElseThrow();
 
-        jobExecutor.execute(retryJob);
+            jobExecutor.execute(retryJob);
 
-        JobExecution secondExecution =
-                waitForAttempt(jobId, 2);
+            JobExecution secondExecution = waitForAttempt(jobId, 2);
 
-        assertEquals(
-                JobStatus.COMPLETED,
-                secondExecution.getStatus()
-        );
+            assertEquals(JobStatus.COMPLETED, secondExecution.getStatus());
+            assertEquals(2, secondExecution.getAttemptNumber());
 
-        assertEquals(2, secondExecution.getAttemptNumber());
+            Job completedJob = jobRepository.findById(jobId)
+                    .orElseThrow();
 
-        Job completedJob = jobRepository.findById(jobId)
-                .orElseThrow();
+            assertEquals(JobStatus.COMPLETED, completedJob.getStatus());
+            assertEquals(1, completedJob.getRetryCount());
 
-        assertEquals(
-                JobStatus.COMPLETED,
-                completedJob.getStatus()
-        );
+            Integer dlqCount = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM dead_letter_jobs WHERE job_id = ?",
+                    Integer.class,
+                    jobId
+            );
 
-        assertEquals(1, completedJob.getRetryCount());
+            assertEquals(0, dlqCount);
 
-        // A recovered job must not enter the DLQ.
-        Integer dlqCount = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM dead_letter_jobs WHERE job_id = ?",
-                Integer.class,
-                jobId
-        );
+            assertEquals(
+                    0,
+                    getLockCount(jobId),
+                    "Distributed lock should be released"
+            );
 
-        assertEquals(0, dlqCount);
-
-        assertEquals(
-                0,
-                getLockCount(jobId),
-                "Distributed lock should be released"
-        );
-
-    } finally {
-        cleanup(jobId);
+        } finally {
+            cleanup(jobId);
+        }
     }
-}
-@Test
-void timedOutJobShouldFailAndReleaseLock() throws Exception {
 
-    Job job = createJob("Job Timeout Integration Test", "TIMEOUT");
-    Long jobId = job.getId();
+    @Test
+    void timedOutJobShouldFailAndReleaseLock() throws Exception {
 
-    try {
+        Job job = createJob("Job Timeout Integration Test", "TIMEOUT");
+        Long jobId = job.getId();
 
-        jobExecutor.execute(job);
+        try {
 
-        JobExecution execution = waitForAttempt(jobId, 1);
+            jobExecutor.execute(job);
 
-        assertEquals(JobStatus.FAILED, execution.getStatus());
-        assertNotNull(execution.getFinishedAt());
+            JobExecution execution = waitForAttempt(jobId, 1);
 
-        assertEquals(
-                "Job execution timed out after 10 seconds",
-                execution.getErrorMessage()
-        );
+            assertEquals(JobStatus.FAILED, execution.getStatus());
+            assertNotNull(execution.getFinishedAt());
 
-        Job updatedJob = jobRepository.findById(jobId)
-                .orElseThrow();
+            assertEquals(
+                    "Job execution timed out after 10 seconds",
+                    execution.getErrorMessage()
+            );
 
-        assertEquals(JobStatus.PENDING, updatedJob.getStatus());
-        assertEquals(1, updatedJob.getRetryCount());
+            Job updatedJob = jobRepository.findById(jobId)
+                    .orElseThrow();
 
-        Integer dlqCount = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM dead_letter_jobs WHERE job_id = ?",
-                Integer.class,
-                jobId
-        );
+            assertEquals(JobStatus.PENDING, updatedJob.getStatus());
+            assertEquals(1, updatedJob.getRetryCount());
 
-        assertEquals(0, dlqCount);
+            Integer dlqCount = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM dead_letter_jobs WHERE job_id = ?",
+                    Integer.class,
+                    jobId
+            );
 
-        assertEquals(
-                0,
-                getLockCount(jobId),
-                "Distributed lock should be released after timeout"
-        );
+            assertEquals(0, dlqCount);
 
-    } finally {
-        cleanup(jobId);
+            assertEquals(
+                    0,
+                    getLockCount(jobId),
+                    "Distributed lock should be released after timeout"
+            );
+
+        } finally {
+            cleanup(jobId);
+        }
     }
-}
+
+    @Test
+    void multipleWorkersShouldNotExecuteSameJobSimultaneously()
+            throws Exception {
+
+        Job job = createJob("Multi Worker Integration Test", "SUCCESS");
+        Long jobId = job.getId();
+
+        CountDownLatch startSignal = new CountDownLatch(1);
+
+        Thread worker1 = new Thread(() -> {
+            try {
+                startSignal.await();
+
+                Job workerJob = jobRepository.findById(jobId)
+                        .orElseThrow();
+
+                jobExecutor.execute(workerJob);
+
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+
+        Thread worker2 = new Thread(() -> {
+            try {
+                startSignal.await();
+
+                Job workerJob = jobRepository.findById(jobId)
+                        .orElseThrow();
+
+                jobExecutor.execute(workerJob);
+
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+
+        try {
+
+            worker1.start();
+            worker2.start();
+
+            // Start both competing requests together.
+            startSignal.countDown();
+
+            worker1.join();
+            worker2.join();
+
+            // Wait for the successful execution to finish.
+            JobExecution execution = waitForAttempt(jobId, 1);
+
+            assertEquals(
+                    JobStatus.COMPLETED,
+                    execution.getStatus()
+            );
+
+            // Only one execution should exist.
+            List<JobExecution> executions =
+                    jobExecutionRepository
+                            .findByJobIdOrderByStartedAtDesc(jobId);
+
+            assertEquals(
+                    1,
+                    executions.size(),
+                    "Only one worker should execute the same job"
+            );
+
+            Job updatedJob = jobRepository.findById(jobId)
+                    .orElseThrow();
+
+            assertEquals(JobStatus.COMPLETED, updatedJob.getStatus());
+
+            assertEquals(
+                    0,
+                    getLockCount(jobId),
+                    "Distributed lock should be released"
+            );
+
+        } finally {
+            cleanup(jobId);
+        }
+    }
+
     private Job createJob(String name, String payload) {
 
         Job job = new Job();
@@ -313,8 +354,7 @@ void timedOutJobShouldFailAndReleaseLock() throws Exception {
             int expectedAttempt
     ) throws InterruptedException {
 
-        long deadline = System.nanoTime()
-                + 45_000_000_000L;
+        long deadline = System.nanoTime() + 45_000_000_000L;
 
         while (System.nanoTime() < deadline) {
 
