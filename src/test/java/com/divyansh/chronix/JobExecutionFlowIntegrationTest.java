@@ -174,6 +174,81 @@ class JobExecutionFlowIntegrationTest {
         }
     }
 
+@Test
+void failedJobShouldRecoverAndCompleteOnRetry() throws Exception {
+
+    Job job = createJob("Transient Failure Recovery Test", "FAIL");
+    Long jobId = job.getId();
+
+    try {
+
+        // First attempt: the job should fail.
+        jobExecutor.execute(job);
+
+        JobExecution firstExecution =
+                waitForAttempt(jobId, 1);
+
+        assertEquals(
+                JobStatus.FAILED,
+                firstExecution.getStatus()
+        );
+
+        Job failedJob = jobRepository.findById(jobId)
+                .orElseThrow();
+
+        assertEquals(JobStatus.PENDING, failedJob.getStatus());
+        assertEquals(1, failedJob.getRetryCount());
+
+        // Simulate recovery before the next attempt.
+        failedJob.setPayload("SUCCESS");
+        jobRepository.saveAndFlush(failedJob);
+
+        // Second attempt: the job should now succeed.
+        Job retryJob = jobRepository.findById(jobId)
+                .orElseThrow();
+
+        jobExecutor.execute(retryJob);
+
+        JobExecution secondExecution =
+                waitForAttempt(jobId, 2);
+
+        assertEquals(
+                JobStatus.COMPLETED,
+                secondExecution.getStatus()
+        );
+
+        assertEquals(2, secondExecution.getAttemptNumber());
+
+        Job completedJob = jobRepository.findById(jobId)
+                .orElseThrow();
+
+        assertEquals(
+                JobStatus.COMPLETED,
+                completedJob.getStatus()
+        );
+
+        assertEquals(1, completedJob.getRetryCount());
+
+        // A recovered job must not enter the DLQ.
+        Integer dlqCount = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM dead_letter_jobs WHERE job_id = ?",
+                Integer.class,
+                jobId
+        );
+
+        assertEquals(0, dlqCount);
+
+        assertEquals(
+                0,
+                getLockCount(jobId),
+                "Distributed lock should be released"
+        );
+
+    } finally {
+        cleanup(jobId);
+    }
+}
+
     private Job createJob(String name, String payload) {
 
         Job job = new Job();
