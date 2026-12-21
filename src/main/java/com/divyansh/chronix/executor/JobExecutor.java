@@ -1,3 +1,4 @@
+
 package com.divyansh.chronix.executor;
 
 import com.divyansh.chronix.entity.DeadLetterJob;
@@ -20,18 +21,26 @@ import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
 import java.util.UUID;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 @Service
 public class JobExecutor {
 
     private static final int MAX_RETRIES = 3;
+
     private static final long CONCURRENCY_RETRY_DELAY_SECONDS = 10;
+
+    private static final long LOCK_RENEWAL_INTERVAL_SECONDS = 20;
 
     private final JobRepository jobRepository;
     private final JobExecutionRepository jobExecutionRepository;
@@ -39,6 +48,7 @@ public class JobExecutor {
     private final JobAuditLogService jobAuditLogService;
     private final RateLimitService rateLimitService;
     private final JobLockService jobLockService;
+    private final ScheduledExecutorService lockRenewalExecutor;
 
     @Value("${chronix.executor.job-timeout-seconds}")
     private long timeoutSeconds;
@@ -56,7 +66,8 @@ public class JobExecutor {
             DeadLetterJobRepository deadLetterJobRepository,
             JobAuditLogService jobAuditLogService,
             RateLimitService rateLimitService,
-            JobLockService jobLockService) {
+            JobLockService jobLockService,
+            ScheduledExecutorService lockRenewalExecutor) {
 
         this.jobRepository = jobRepository;
         this.jobExecutionRepository = jobExecutionRepository;
@@ -64,6 +75,7 @@ public class JobExecutor {
         this.jobAuditLogService = jobAuditLogService;
         this.rateLimitService = rateLimitService;
         this.jobLockService = jobLockService;
+        this.lockRenewalExecutor = lockRenewalExecutor;
     }
 
     @Async("chronixTaskExecutor")
@@ -167,6 +179,14 @@ public class JobExecutor {
         // Step 4: Execute the job while holding the lock.
         JobExecution execution = null;
         Future<?> future = null;
+        ScheduledFuture<?> renewalTask = null;
+
+        // Tracks whether this worker has lost lock ownership.
+        AtomicBoolean lockLost = new AtomicBoolean(false);
+
+        // Allows the renewal thread to cancel the actual job work.
+        AtomicReference<Future<?>> activeWorkFuture =
+                new AtomicReference<>();
 
         try {
 
@@ -199,7 +219,65 @@ public class JobExecutor {
 
             try {
 
-                // Submit the actual job work.
+                // Step 5: Start automatic distributed lock renewal.
+                renewalTask = lockRenewalExecutor.scheduleWithFixedDelay(
+                        () -> {
+
+                            if (lockLost.get()) {
+                                return;
+                            }
+
+                            try {
+
+                                boolean renewed =
+                                        jobLockService.renewLock(
+                                                job.getId(),
+                                                lockOwner
+                                        );
+
+                                if (!renewed) {
+
+                                    lockLost.set(true);
+
+                                    System.err.println(
+                                            "Distributed lock renewal failed "
+                                                    + "for Job: " + job.getName()
+                                                    + " | Worker: " + workerId
+                                    );
+
+                                    Future<?> activeFuture =
+                                            activeWorkFuture.get();
+
+                                    if (activeFuture != null) {
+                                        activeFuture.cancel(true);
+                                    }
+                                }
+
+                            } catch (Exception e) {
+
+                                lockLost.set(true);
+
+                                System.err.println(
+                                        "Error renewing lock for Job: "
+                                                + job.getName()
+                                                + " | Error: " + e.getMessage()
+                                );
+
+                                Future<?> activeFuture =
+                                        activeWorkFuture.get();
+
+                                if (activeFuture != null) {
+                                    activeFuture.cancel(true);
+                                }
+                            }
+
+                        },
+                        LOCK_RENEWAL_INTERVAL_SECONDS,
+                        LOCK_RENEWAL_INTERVAL_SECONDS,
+                        TimeUnit.SECONDS
+                );
+
+                // Step 6: Submit the actual job work.
                 future = jobWorkExecutor.submit(() -> {
 
                     try {
@@ -227,11 +305,20 @@ public class JobExecutor {
                     }
                 });
 
+                activeWorkFuture.set(future);
+
                 // Wait for the job to complete or time out.
                 future.get(
                         timeoutSeconds,
                         TimeUnit.SECONDS
                 );
+
+                // Do not mark a job successful after losing its lock.
+                if (lockLost.get()) {
+                    throw new CancellationException(
+                            "Distributed lock ownership was lost"
+                    );
+                }
 
                 execution.setStatus(JobStatus.COMPLETED);
 
@@ -259,6 +346,22 @@ public class JobExecutor {
                         "Job execution timed out after "
                                 + timeoutSeconds
                                 + " seconds"
+                );
+
+            } catch (CancellationException e) {
+
+                if (future != null) {
+                    future.cancel(true);
+                }
+
+                String errorMessage = lockLost.get()
+                        ? "Job execution stopped because distributed lock ownership was lost"
+                        : "Job execution was cancelled";
+
+                handleFailure(
+                        job,
+                        execution,
+                        errorMessage
                 );
 
             } catch (ExecutionException e) {
@@ -303,7 +406,12 @@ public class JobExecutor {
 
         } finally {
 
-            // Step 5: Persist execution results and always attempt
+            // Step 7: Stop automatic lock renewal before releasing the lock.
+            if (renewalTask != null) {
+                renewalTask.cancel(false);
+            }
+
+            // Step 8: Persist execution results and always attempt
             // lock release, even if persistence throws an exception.
             try {
 
