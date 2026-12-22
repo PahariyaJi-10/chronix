@@ -91,6 +91,128 @@ void runningJobWithActiveLockShouldNotBeRecovered() {
     }
 }
 
+@Test
+void repeatedlyAbandonedJobShouldMoveToDeadLetterQueue() {
+
+    LocalDateTime now = LocalDateTime.now();
+
+    Job job = new Job();
+    job.setName("Repeated Crash Recovery Test " + UUID.randomUUID());
+    job.setStatus(JobStatus.RUNNING);
+    job.setScheduleType(ScheduleType.ONE_TIME);
+    job.setScheduledAt(now.plusDays(1));
+    job.setCreatedAt(now.minusMinutes(5));
+    job.setUpdatedAt(now.minusMinutes(5));
+    job.setRetryCount(0);
+    job.setPayload("SUCCESS");
+
+    job = jobRepository.saveAndFlush(job);
+
+    Long jobId = job.getId();
+
+    try {
+        String worker = "crashed-worker-" + UUID.randomUUID();
+
+        // Insert an expired lock.
+        jdbcTemplate.update(
+                """
+                INSERT INTO job_locks
+                    (job_id, locked_by, locked_at, expires_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                jobId,
+                worker,
+                now.minusMinutes(5),
+                now.minusMinutes(4)
+        );
+
+        // Simulate three consecutive worker crashes.
+        for (int attempt = 1; attempt <= 3; attempt++) {
+
+            Job currentJob = jobRepository.findById(jobId)
+                    .orElseThrow();
+
+            currentJob.setStatus(JobStatus.RUNNING);
+            currentJob.setUpdatedAt(
+                    LocalDateTime.now().minusMinutes(5)
+            );
+
+            jobRepository.saveAndFlush(currentJob);
+
+            jobRecoveryService.recoverAbandonedJobs();
+
+            Job recoveredJob = jobRepository.findById(jobId)
+                    .orElseThrow();
+
+            assertEquals(
+                    attempt,
+                    recoveredJob.getRetryCount()
+            );
+
+            if (attempt < 3) {
+                assertEquals(
+                        JobStatus.PENDING,
+                        recoveredJob.getStatus()
+                );
+            } else {
+                assertEquals(
+                        JobStatus.FAILED,
+                        recoveredJob.getStatus()
+                );
+            }
+        }
+
+        Integer dlqCount = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM dead_letter_jobs WHERE job_id = ?",
+                Integer.class,
+                jobId
+        );
+
+        assertEquals(1, dlqCount);
+
+        Integer attemptCount = jdbcTemplate.queryForObject(
+                "SELECT attempt_count FROM dead_letter_jobs WHERE job_id = ?",
+                Integer.class,
+                jobId
+        );
+
+        assertEquals(3, attemptCount);
+
+        // Running recovery again must not create another DLQ record.
+        jobRecoveryService.recoverAbandonedJobs();
+
+        Integer finalDlqCount = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM dead_letter_jobs WHERE job_id = ?",
+                Integer.class,
+                jobId
+        );
+
+        assertEquals(1, finalDlqCount);
+
+    } finally {
+        jdbcTemplate.update(
+                "DELETE FROM job_audit_logs WHERE job_id = ?",
+                jobId
+        );
+        jdbcTemplate.update(
+                "DELETE FROM dead_letter_jobs WHERE job_id = ?",
+                jobId
+        );
+        jdbcTemplate.update(
+                "DELETE FROM job_executions WHERE job_id = ?",
+                jobId
+        );
+        jdbcTemplate.update(
+                "DELETE FROM job_locks WHERE job_id = ?",
+                jobId
+        );
+        jdbcTemplate.update(
+                "DELETE FROM jobs WHERE id = ?",
+                jobId
+        );
+    }
+}
+
     @Test
     void abandonedJobShouldBeRecoveredAfterLockExpires() {
 
