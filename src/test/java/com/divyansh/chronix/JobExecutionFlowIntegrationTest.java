@@ -292,13 +292,11 @@ class JobExecutionFlowIntegrationTest {
             worker1.start();
             worker2.start();
 
-            // Start both competing requests together.
             startSignal.countDown();
 
             worker1.join();
             worker2.join();
 
-            // Wait for the successful execution to finish.
             JobExecution execution = waitForAttempt(jobId, 1);
 
             assertEquals(
@@ -306,7 +304,6 @@ class JobExecutionFlowIntegrationTest {
                     execution.getStatus()
             );
 
-            // Only one execution should exist.
             List<JobExecution> executions =
                     jobExecutionRepository
                             .findByJobIdOrderByStartedAtDesc(jobId);
@@ -385,10 +382,18 @@ class JobExecutionFlowIntegrationTest {
         return null;
     }
 
+    // Counts only currently active locks.
+    // Released and expired lock rows are intentionally retained
+    // to preserve fencing-token history.
     private int getLockCount(Long jobId) {
 
         return jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM job_locks WHERE job_id = ?",
+                """
+                SELECT COUNT(*)
+                FROM job_locks
+                WHERE job_id = ?
+                  AND expires_at > CURRENT_TIMESTAMP
+                """,
                 Integer.class,
                 jobId
         );
