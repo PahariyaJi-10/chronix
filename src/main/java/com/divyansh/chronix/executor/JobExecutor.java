@@ -1,9 +1,7 @@
 
 package com.divyansh.chronix.executor;
 
-import com.divyansh.chronix.entity.DeadLetterJob;
 import com.divyansh.chronix.entity.Job;
-import com.divyansh.chronix.entity.JobAuditAction;
 import com.divyansh.chronix.entity.JobExecution;
 import com.divyansh.chronix.entity.JobStatus;
 import com.divyansh.chronix.entity.ScheduleType;
@@ -11,9 +9,11 @@ import com.divyansh.chronix.repository.DeadLetterJobRepository;
 import com.divyansh.chronix.repository.JobExecutionRepository;
 import com.divyansh.chronix.repository.JobRepository;
 import com.divyansh.chronix.service.JobAuditLogService;
+import com.divyansh.chronix.service.JobExecutionFinalizationService;
 import com.divyansh.chronix.service.JobLockService;
 import com.divyansh.chronix.service.RateLimitService;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.scheduling.support.CronExpression;
@@ -44,11 +44,19 @@ public class JobExecutor {
 
     private final JobRepository jobRepository;
     private final JobExecutionRepository jobExecutionRepository;
-    private final DeadLetterJobRepository deadLetterJobRepository;
     private final JobAuditLogService jobAuditLogService;
     private final RateLimitService rateLimitService;
     private final JobLockService jobLockService;
     private final ScheduledExecutorService lockRenewalExecutor;
+
+    private JobExecutionFinalizationService finalizationService;
+
+    @Autowired
+    public void setFinalizationService(
+            JobExecutionFinalizationService finalizationService
+    ) {
+        this.finalizationService = finalizationService;
+    }
 
     @Value("${chronix.executor.job-timeout-seconds}")
     private long timeoutSeconds;
@@ -56,7 +64,6 @@ public class JobExecutor {
     private final ExecutorService jobWorkExecutor =
             Executors.newCachedThreadPool();
 
-    // Unique identity for this Chronix worker instance.
     private final String workerId =
             "chronix-worker-" + UUID.randomUUID();
 
@@ -67,11 +74,11 @@ public class JobExecutor {
             JobAuditLogService jobAuditLogService,
             RateLimitService rateLimitService,
             JobLockService jobLockService,
-            ScheduledExecutorService lockRenewalExecutor) {
+            ScheduledExecutorService lockRenewalExecutor
+    ) {
 
         this.jobRepository = jobRepository;
         this.jobExecutionRepository = jobExecutionRepository;
-        this.deadLetterJobRepository = deadLetterJobRepository;
         this.jobAuditLogService = jobAuditLogService;
         this.rateLimitService = rateLimitService;
         this.jobLockService = jobLockService;
@@ -81,7 +88,7 @@ public class JobExecutor {
     @Async("chronixTaskExecutor")
     public void execute(Job job) {
 
-        // Step 1: Enforce the per-job concurrency limit.
+        // Step 1: Enforce per-job concurrency limit.
         Integer maxConcurrent = job.getMaxConcurrentExecutions();
 
         if (maxConcurrent != null) {
@@ -94,30 +101,20 @@ public class JobExecutor {
 
             if (runningExecutions >= maxConcurrent) {
 
-                LocalDateTime nextAttempt =
-                        LocalDateTime.now().plusSeconds(
-                                CONCURRENCY_RETRY_DELAY_SECONDS
-                        );
-
-                job.setScheduledAt(nextAttempt);
-                job.setStatus(JobStatus.PENDING);
-                job.setUpdatedAt(LocalDateTime.now());
-
-                jobRepository.save(job);
+                rescheduleJob(job, CONCURRENCY_RETRY_DELAY_SECONDS);
 
                 System.out.println(
                         "Concurrency limit reached for Job: "
                                 + job.getName()
                                 + " | Running: " + runningExecutions
                                 + " | Maximum: " + maxConcurrent
-                                + " | Next attempt: " + nextAttempt
                 );
 
                 return;
             }
         }
 
-        // Step 2: Enforce the rate limit.
+        // Step 2: Enforce rate limit.
         if (rateLimitService.isRateLimitExceeded(job)) {
 
             long delaySeconds =
@@ -125,59 +122,45 @@ public class JobExecutor {
                             ? job.getRateLimitWindowSeconds()
                             : 60;
 
-            LocalDateTime nextAttempt =
-                    LocalDateTime.now().plusSeconds(delaySeconds);
-
-            job.setScheduledAt(nextAttempt);
-            job.setStatus(JobStatus.PENDING);
-            job.setUpdatedAt(LocalDateTime.now());
-
-            jobRepository.save(job);
+            rescheduleJob(job, delaySeconds);
 
             System.out.println(
                     "Rate limit reached for Job: "
                             + job.getName()
-                            + " | Next attempt: " + nextAttempt
             );
 
             return;
         }
 
-        // Step 3: Acquire a distributed lock.
+        // Step 3: Acquire distributed lock and fencing token.
         String lockOwner =
                 workerId + ":" + UUID.randomUUID();
 
-        boolean lockAcquired = jobLockService.acquireLock(
+        Long fencingToken = jobLockService.acquireLock(
                 job.getId(),
                 lockOwner
         );
 
-        if (!lockAcquired) {
+        if (fencingToken == null) {
 
-            LocalDateTime nextAttempt =
-                    LocalDateTime.now().plusSeconds(
-                            CONCURRENCY_RETRY_DELAY_SECONDS
-                    );
-
-            job.setScheduledAt(nextAttempt);
-            job.setStatus(JobStatus.PENDING);
-            job.setUpdatedAt(LocalDateTime.now());
-
-            jobRepository.save(job);
+            rescheduleJob(
+                    job,
+                    CONCURRENCY_RETRY_DELAY_SECONDS
+            );
 
             System.out.println(
                     "Distributed lock unavailable for Job: "
                             + job.getName()
                             + " | Worker: " + workerId
-                            + " | Next attempt: " + nextAttempt
             );
 
             return;
         }
 
-        // Step 4: Execute the job while holding the lock.
         JobExecution execution = null;
+
         Future<?> future = null;
+
         ScheduledFuture<?> renewalTask = null;
 
         AtomicBoolean lockLost = new AtomicBoolean(false);
@@ -187,6 +170,7 @@ public class JobExecutor {
 
         try {
 
+            // Step 4: Create execution record.
             execution = new JobExecution();
 
             execution.setJob(job);
@@ -194,70 +178,58 @@ public class JobExecutor {
             execution.setStartedAt(LocalDateTime.now());
             execution.setAttemptNumber(job.getRetryCount() + 1);
 
-            jobExecutionRepository.save(execution);
-
-            jobAuditLogService.log(
+            // Initial execution save must also validate ownership.
+            boolean started = finalizationService.startExecution(
                     job,
-                    JobAuditAction.JOB_STARTED,
-                    "Job execution started. Attempt: "
-                            + execution.getAttemptNumber()
-                            + " | Worker: " + workerId
+                    execution,
+                    lockOwner,
+                    fencingToken
             );
+
+            if (!started) {
+
+                lockLost.set(true);
+
+                System.err.println(
+                        "Execution rejected because lock ownership "
+                                + "was lost. Job: " + job.getName()
+                );
+
+                return;
+            }
 
             System.out.println(
                     "Executing Job: " + job.getName()
                             + " | Attempt: "
                             + execution.getAttemptNumber()
-                            + " | Schedule: " + job.getScheduleType()
                             + " | Worker: " + workerId
-                            + " | Thread: "
-                            + Thread.currentThread().getName()
+                            + " | Fencing Token: " + fencingToken
             );
 
-            try {
+            // Step 5: Automatically renew lock.
+            renewalTask = lockRenewalExecutor.scheduleWithFixedDelay(
+                    () -> {
 
-                // Step 5: Automatically renew the distributed lock.
-                renewalTask = lockRenewalExecutor.scheduleWithFixedDelay(
-                        () -> {
+                        if (lockLost.get()) {
+                            return;
+                        }
 
-                            if (lockLost.get()) {
-                                return;
-                            }
+                        try {
 
-                            try {
-
-                                boolean renewed =
-                                        jobLockService.renewLock(
-                                                job.getId(),
-                                                lockOwner
-                                        );
-
-                                if (!renewed) {
-
-                                    lockLost.set(true);
-
-                                    System.err.println(
-                                            "Distributed lock renewal failed "
-                                                    + "for Job: " + job.getName()
-                                                    + " | Worker: " + workerId
+                            boolean renewed =
+                                    jobLockService.renewLock(
+                                            job.getId(),
+                                            lockOwner,
+                                            fencingToken
                                     );
 
-                                    Future<?> activeFuture =
-                                            activeWorkFuture.get();
-
-                                    if (activeFuture != null) {
-                                        activeFuture.cancel(true);
-                                    }
-                                }
-
-                            } catch (Exception e) {
+                            if (!renewed) {
 
                                 lockLost.set(true);
 
                                 System.err.println(
-                                        "Error renewing lock for Job: "
+                                        "Lock renewal failed for Job: "
                                                 + job.getName()
-                                                + " | Error: " + e.getMessage()
                                 );
 
                                 Future<?> activeFuture =
@@ -268,64 +240,80 @@ public class JobExecutor {
                                 }
                             }
 
-                        },
-                        LOCK_RENEWAL_INTERVAL_SECONDS,
-                        LOCK_RENEWAL_INTERVAL_SECONDS,
-                        TimeUnit.SECONDS
-                );
+                        } catch (Exception e) {
 
-                // Step 6: Submit the actual job work.
-                future = jobWorkExecutor.submit(() -> {
+                            lockLost.set(true);
 
-                    try {
-
-                        String payload = job.getPayload();
-
-                        // Simulate a job that exceeds its timeout.
-                        if (payload != null
-                                && payload.equalsIgnoreCase("TIMEOUT")) {
-
-                            Thread.sleep(
-                                    TimeUnit.SECONDS.toMillis(
-                                            timeoutSeconds + 5
-                                    )
+                            System.err.println(
+                                    "Lock renewal error for Job: "
+                                            + job.getName()
+                                            + " | " + e.getMessage()
                             );
 
-                        } else {
+                            Future<?> activeFuture =
+                                    activeWorkFuture.get();
 
-                            // Normal simulated processing.
-                            Thread.sleep(5000);
+                            if (activeFuture != null) {
+                                activeFuture.cancel(true);
+                            }
                         }
 
-                        // Simulate a permanent job failure.
-                        if (payload != null
-                                && payload.equalsIgnoreCase("FAIL")) {
+                    },
+                    LOCK_RENEWAL_INTERVAL_SECONDS,
+                    LOCK_RENEWAL_INTERVAL_SECONDS,
+                    TimeUnit.SECONDS
+            );
 
-                            throw new RuntimeException(
-                                    "Simulated job failure"
-                            );
-                        }
+            // Step 6: Submit actual job work.
+            future = jobWorkExecutor.submit(() -> {
 
-                    } catch (InterruptedException e) {
+                try {
 
-                        Thread.currentThread().interrupt();
+                    String payload = job.getPayload();
+
+                    if (payload != null
+                            && payload.equalsIgnoreCase("TIMEOUT")) {
+
+                        Thread.sleep(
+                                TimeUnit.SECONDS.toMillis(
+                                        timeoutSeconds + 5
+                                )
+                        );
+
+                    } else {
+
+                        Thread.sleep(5000);
+                    }
+
+                    if (payload != null
+                            && payload.equalsIgnoreCase("FAIL")) {
 
                         throw new RuntimeException(
-                                "Job execution interrupted",
-                                e
+                                "Simulated job failure"
                         );
                     }
-                });
 
-                activeWorkFuture.set(future);
+                } catch (InterruptedException e) {
 
-                // Wait for job completion or timeout.
+                    Thread.currentThread().interrupt();
+
+                    throw new RuntimeException(
+                            "Job execution interrupted",
+                            e
+                    );
+                }
+            });
+
+            activeWorkFuture.set(future);
+
+            // Step 7: Wait for completion.
+            try {
+
                 future.get(
                         timeoutSeconds,
                         TimeUnit.SECONDS
                 );
 
-                // Never report success after losing lock ownership.
                 if (lockLost.get()) {
                     throw new CancellationException(
                             "Distributed lock ownership was lost"
@@ -334,47 +322,42 @@ public class JobExecutor {
 
                 execution.setStatus(JobStatus.COMPLETED);
 
-                jobAuditLogService.log(
-                        job,
-                        JobAuditAction.JOB_COMPLETED,
-                        "Job execution completed successfully"
-                );
+                scheduleNextExecution(job);
 
                 System.out.println(
                         "Completed Job: " + job.getName()
                 );
 
-                scheduleNextExecution(job);
-
             } catch (TimeoutException e) {
 
-                if (future != null) {
-                    future.cancel(true);
-                }
+                future.cancel(true);
 
                 handleFailure(
                         job,
                         execution,
                         "Job execution timed out after "
-                                + timeoutSeconds
-                                + " seconds"
+                                + timeoutSeconds + " seconds"
                 );
 
             } catch (CancellationException e) {
 
-                if (future != null) {
-                    future.cancel(true);
+                future.cancel(true);
+
+                if (lockLost.get()) {
+
+                    System.err.println(
+                            "Execution abandoned because lock was lost: "
+                                    + job.getName()
+                    );
+
+                } else {
+
+                    handleFailure(
+                            job,
+                            execution,
+                            "Job execution was cancelled"
+                    );
                 }
-
-                String errorMessage = lockLost.get()
-                        ? "Job execution stopped because distributed lock ownership was lost"
-                        : "Job execution was cancelled";
-
-                handleFailure(
-                        job,
-                        execution,
-                        errorMessage
-                );
 
             } catch (ExecutionException e) {
 
@@ -393,9 +376,7 @@ public class JobExecutor {
 
             } catch (InterruptedException e) {
 
-                if (future != null) {
-                    future.cancel(true);
-                }
+                future.cancel(true);
 
                 Thread.currentThread().interrupt();
 
@@ -416,59 +397,124 @@ public class JobExecutor {
                 );
             }
 
+        } catch (Exception e) {
+
+            if (execution != null && !lockLost.get()) {
+
+                handleFailure(
+                        job,
+                        execution,
+                        e.getMessage() != null
+                                ? e.getMessage()
+                                : "Unexpected execution error"
+                );
+
+            } else {
+
+                System.err.println(
+                        "Execution could not be started or continued: "
+                                + e.getMessage()
+                );
+            }
+
         } finally {
 
-            // Step 7: Stop lock renewal before releasing the lock.
+            // Step 8: Stop lock renewal.
             if (renewalTask != null) {
                 renewalTask.cancel(false);
             }
 
-            // Step 8: Persist results and release the distributed lock.
+            // Step 9: Finalize only if ownership is still valid.
             try {
 
-                if (execution != null) {
+                if (execution != null && !lockLost.get()) {
 
-                    LocalDateTime finishedAt =
-                            LocalDateTime.now();
+                    boolean finalized =
+                            finalizationService.finishExecution(
+                                    job,
+                                    execution,
+                                    lockOwner,
+                                    fencingToken
+                            );
 
-                    execution.setFinishedAt(finishedAt);
-                    job.setUpdatedAt(finishedAt);
+                    if (!finalized) {
 
-                    jobRepository.save(job);
-                    jobExecutionRepository.save(execution);
+                        lockLost.set(true);
+
+                        System.err.println(
+                                "Stale worker rejected during finalization. "
+                                        + "Job: " + job.getName()
+                        );
+                    }
                 }
+
+            } catch (Exception e) {
+
+                System.err.println(
+                        "Execution finalization failed for Job: "
+                                + job.getName()
+                                + " | Error: " + e.getMessage()
+                );
 
             } finally {
 
-                boolean released = jobLockService.releaseLock(
-                        job.getId(),
-                        lockOwner
-                );
+                // Release only this exact fencing-token lock.
+                try {
 
-                if (released) {
+                    boolean released =
+                            jobLockService.releaseLock(
+                                    job.getId(),
+                                    lockOwner,
+                                    fencingToken
+                            );
 
-                    System.out.println(
-                            "Distributed lock released for Job: "
-                                    + job.getName()
-                                    + " | Worker: " + workerId
-                    );
+                    if (released) {
 
-                } else {
+                        System.out.println(
+                                "Distributed lock released for Job: "
+                                        + job.getName()
+                        );
+
+                    } else {
+
+                        System.err.println(
+                                "Lock release skipped or rejected for Job: "
+                                        + job.getName()
+                        );
+                    }
+
+                } catch (Exception e) {
 
                     System.err.println(
-                            "Warning: Lock not released by owner "
-                                    + lockOwner
-                                    + " for Job ID: " + job.getId()
+                            "Error releasing lock for Job: "
+                                    + job.getName()
+                                    + " | " + e.getMessage()
                     );
                 }
             }
         }
     }
 
+    private void rescheduleJob(
+            Job job,
+            long delaySeconds
+    ) {
+
+        LocalDateTime nextAttempt =
+                LocalDateTime.now().plusSeconds(delaySeconds);
+
+        job.setScheduledAt(nextAttempt);
+        job.setStatus(JobStatus.PENDING);
+        job.setUpdatedAt(LocalDateTime.now());
+
+        jobRepository.save(job);
+    }
+
     private void handleFailure(
             Job job,
             JobExecution execution,
-            String errorMessage) {
+            String errorMessage
+    ) {
 
         int retries = job.getRetryCount() + 1;
 
@@ -476,15 +522,6 @@ public class JobExecutor {
 
         execution.setStatus(JobStatus.FAILED);
         execution.setErrorMessage(errorMessage);
-
-        jobAuditLogService.log(
-                job,
-                JobAuditAction.JOB_FAILED,
-                "Job execution failed. Attempt: "
-                        + retries
-                        + " | Error: "
-                        + errorMessage
-        );
 
         if (retries < MAX_RETRIES) {
 
@@ -502,35 +539,6 @@ public class JobExecutor {
             System.out.println(
                     "Job permanently failed: " + job.getName()
             );
-
-            if (!deadLetterJobRepository.existsByJobId(
-                    job.getId())) {
-
-                DeadLetterJob deadLetterJob =
-                        new DeadLetterJob();
-
-                deadLetterJob.setJob(job);
-                deadLetterJob.setJobName(job.getName());
-                deadLetterJob.setAttemptCount(retries);
-                deadLetterJob.setErrorMessage(errorMessage);
-                deadLetterJob.setPayload(job.getPayload());
-                deadLetterJob.setFailedAt(LocalDateTime.now());
-
-                deadLetterJobRepository.save(deadLetterJob);
-
-                jobAuditLogService.log(
-                        job,
-                        JobAuditAction.JOB_MOVED_TO_DLQ,
-                        "Job moved to Dead-Letter Queue after "
-                                + retries
-                                + " failed attempts"
-                );
-
-                System.out.println(
-                        "Job moved to Dead-Letter Queue: "
-                                + job.getName()
-                );
-            }
         }
     }
 
@@ -583,6 +591,7 @@ public class JobExecutor {
                         cron.next(currentScheduledTime);
 
                 if (nextScheduledTime == null) {
+
                     throw new IllegalArgumentException(
                             "Unable to calculate next execution time"
                     );

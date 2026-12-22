@@ -19,70 +19,56 @@ public class JobLockService {
         this.jobLockRepository = jobLockRepository;
     }
 
-    /**
-     * Attempts to acquire a distributed lock for a job.
-     *
-     * @return true if acquired, false if another worker
-     *         holds an unexpired lock.
-     */
-    public boolean acquireLock(Long jobId, String workerId) {
+    public Long acquireLock(Long jobId, String workerId) {
 
         validateInputs(jobId, workerId);
         validateLockDuration();
 
         LocalDateTime now = LocalDateTime.now();
-        LocalDateTime expiresAt =
-                now.plusSeconds(lockDurationSeconds);
 
-        int rowsAffected = jobLockRepository.acquireLock(
+        return jobLockRepository.acquireLockWithToken(
                 jobId,
                 workerId,
                 now,
-                expiresAt
+                now.plusSeconds(lockDurationSeconds)
         );
-
-        return rowsAffected > 0;
     }
 
-    /**
-     * Renews an active lock owned by this worker.
-     *
-     * @return true if renewed, false if the lock is expired
-     *         or does not belong to this worker.
-     */
-    public boolean renewLock(Long jobId, String workerId) {
+    public boolean renewLock(
+            Long jobId,
+            String workerId,
+            Long fencingToken
+    ) {
 
         validateInputs(jobId, workerId);
+        validateToken(fencingToken);
         validateLockDuration();
 
-        int rowsAffected = jobLockRepository.renewLock(
+        return jobLockRepository.renewLock(
                 jobId,
                 workerId,
+                fencingToken,
                 lockDurationSeconds
-        );
-
-        return rowsAffected > 0;
+        ) > 0;
     }
 
-    /**
-     * Releases a lock only if it belongs to this worker.
-     *
-     * @return true if the lock was released, false otherwise.
-     */
-    public boolean releaseLock(Long jobId, String workerId) {
+    public boolean releaseLock(
+            Long jobId,
+            String workerId,
+            Long fencingToken
+    ) {
 
         validateInputs(jobId, workerId);
+        validateToken(fencingToken);
 
-        int rowsAffected = jobLockRepository.releaseLock(
+        return jobLockRepository.releaseLock(
                 jobId,
-                workerId
-        );
-
-        return rowsAffected > 0;
+                workerId,
+                fencingToken
+        ) > 0;
     }
 
     private void validateLockDuration() {
-
         if (lockDurationSeconds <= 0) {
             throw new IllegalStateException(
                     "Job lock duration must be positive"
@@ -90,8 +76,15 @@ public class JobLockService {
         }
     }
 
-    private void validateInputs(Long jobId, String workerId) {
+    private void validateToken(Long fencingToken) {
+        if (fencingToken == null || fencingToken <= 0) {
+            throw new IllegalArgumentException(
+                    "Fencing token must be positive"
+            );
+        }
+    }
 
+    private void validateInputs(Long jobId, String workerId) {
         if (jobId == null || jobId <= 0) {
             throw new IllegalArgumentException(
                     "Job ID must be a positive number"

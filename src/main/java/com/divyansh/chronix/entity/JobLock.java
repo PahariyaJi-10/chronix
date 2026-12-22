@@ -1,3 +1,4 @@
+
 package com.divyansh.chronix.entity;
 
 import jakarta.persistence.*;
@@ -30,6 +31,9 @@ public class JobLock {
 
     @Column(name = "expires_at", nullable = false)
     private LocalDateTime expiresAt;
+
+    @Column(name = "fencing_token", nullable = false)
+    private Long fencingToken;
 
     public JobLock() {
     }
@@ -68,5 +72,13 @@ public class JobLock {
 
     public void setExpiresAt(LocalDateTime expiresAt) {
         this.expiresAt = expiresAt;
+    }
+
+    public Long getFencingToken() {
+        return fencingToken;
+    }
+
+    public void setFencingToken(Long fencingToken) {
+        this.fencingToken = fencingToken;
     }
 }
