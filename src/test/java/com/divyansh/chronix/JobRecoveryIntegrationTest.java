@@ -34,6 +34,63 @@ class JobRecoveryIntegrationTest {
     @Autowired
     private JdbcTemplate jdbcTemplate;
 
+@Test
+void runningJobWithActiveLockShouldNotBeRecovered() {
+
+    LocalDateTime now = LocalDateTime.now();
+
+    Job job = new Job();
+    job.setName("Active Lock Recovery Test " + UUID.randomUUID());
+    job.setStatus(JobStatus.RUNNING);
+    job.setScheduleType(ScheduleType.ONE_TIME);
+    job.setScheduledAt(now.plusDays(1));
+    job.setCreatedAt(now.minusMinutes(5));
+    job.setUpdatedAt(now.minusMinutes(5));
+    job.setRetryCount(0);
+    job.setPayload("SUCCESS");
+
+    job = jobRepository.saveAndFlush(job);
+
+    Long jobId = job.getId();
+
+    try {
+        String worker = "healthy-worker-" + UUID.randomUUID();
+
+        // Simulate a worker with a valid, unexpired lock.
+        jdbcTemplate.update(
+                """
+                INSERT INTO job_locks
+                    (job_id, locked_by, locked_at, expires_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                jobId,
+                worker,
+                now,
+                now.plusMinutes(1)
+        );
+
+        jobRecoveryService.recoverAbandonedJobs();
+
+        Job savedJob = jobRepository.findById(jobId)
+                .orElseThrow();
+
+        assertEquals(JobStatus.RUNNING, savedJob.getStatus());
+
+        assertEquals(0, savedJob.getRetryCount());
+
+    } finally {
+        jdbcTemplate.update(
+                "DELETE FROM job_locks WHERE job_id = ?",
+                jobId
+        );
+
+        jdbcTemplate.update(
+                "DELETE FROM jobs WHERE id = ?",
+                jobId
+        );
+    }
+}
+
     @Test
     void abandonedJobShouldBeRecoveredAfterLockExpires() {
 
