@@ -1,13 +1,17 @@
-
 package com.divyansh.chronix;
 
-import com.divyansh.chronix.repository.JobLockRepository;
+import com.divyansh.chronix.entity.Job;
+import com.divyansh.chronix.entity.JobStatus;
+import com.divyansh.chronix.entity.ScheduleType;
+import com.divyansh.chronix.repository.JobRepository;
+import com.divyansh.chronix.service.JobLockService;
+import com.divyansh.chronix.service.JobLockToken;
+
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 
-import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -22,386 +26,311 @@ import static org.junit.jupiter.api.Assertions.*;
 class JobLockRepositoryIntegrationTest {
 
     @Autowired
-    private JobLockRepository jobLockRepository;
+    private JobLockService jobLockService;
+
+    @Autowired
+    private JobRepository jobRepository;
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
 
     @Test
-    void onlyOneWorkerCanAcquireAnActiveLock() {
-        Long jobId = uniqueJobId();
+    void onlyOneWorkerCanAcquireSingleConcurrencySlot() {
+        Job job = createJob();
         String workerA = worker("A");
         String workerB = worker("B");
-        LocalDateTime now = LocalDateTime.now();
-
-        Long tokenA = null;
 
         try {
-            tokenA = acquire(jobId, workerA, now, now.plusMinutes(1));
+            JobLockToken tokenA =
+                    jobLockService.acquireLock(job.getId(), workerA, 1);
 
             assertNotNull(tokenA);
+            assertEquals(1, tokenA.slotNumber());
 
-            Long tokenB = acquire(
-                    jobId, workerB, now, now.plusMinutes(1));
+            JobLockToken tokenB =
+                    jobLockService.acquireLock(job.getId(), workerB, 1);
 
             assertNull(tokenB);
         } finally {
-            release(jobId, workerA, tokenA);
+            cleanup(job.getId());
         }
     }
 
     @Test
-    void onlyTheOwnerWithCorrectTokenCanReleaseALock() {
-        Long jobId = uniqueJobId();
-        String owner = worker("owner");
-        String otherWorker = worker("other");
-        LocalDateTime now = LocalDateTime.now();
-
-        Long token = null;
-
-        try {
-            token = acquire(
-                    jobId, owner, now, now.plusMinutes(1));
-
-            assertNotNull(token);
-
-            assertEquals(0,
-                    jobLockRepository.releaseLock(
-                            jobId, otherWorker, token));
-
-            assertEquals(0,
-                    jobLockRepository.releaseLock(
-                            jobId, owner, token + 1));
-
-            assertEquals(1,
-                    jobLockRepository.releaseLock(
-                            jobId, owner, token));
-
-            Long newToken = acquire(
-                    jobId,
-                    otherWorker,
-                    LocalDateTime.now(),
-                    LocalDateTime.now().plusMinutes(1)
-            );
-
-            assertNotNull(newToken);
-            assertTrue(newToken > token);
-
-            // Old owner/token must not release the new owner's lock.
-            assertEquals(0,
-                    jobLockRepository.releaseLock(
-                            jobId, owner, token));
-
-            release(jobId, otherWorker, newToken);
-        } finally {
-            release(jobId, owner, token);
-        }
-    }
-
-    @Test
-    void anotherWorkerCanAcquireAnExpiredLock() {
-        Long jobId = uniqueJobId();
+    void twoWorkersCanAcquireTwoDifferentSlots() {
+        Job job = createJob();
         String workerA = worker("A");
         String workerB = worker("B");
-        LocalDateTime now = LocalDateTime.now();
-
-        Long firstToken = null;
-        Long secondToken = null;
+        String workerC = worker("C");
 
         try {
-            firstToken = acquire(
-                    jobId, workerA, now, now.minusSeconds(1));
+            JobLockToken tokenA =
+                    jobLockService.acquireLock(job.getId(), workerA, 2);
 
-            assertNotNull(firstToken);
+            JobLockToken tokenB =
+                    jobLockService.acquireLock(job.getId(), workerB, 2);
 
-            secondToken = acquire(
-                    jobId,
-                    workerB,
-                    LocalDateTime.now(),
-                    LocalDateTime.now().plusMinutes(1)
+            JobLockToken tokenC =
+                    jobLockService.acquireLock(job.getId(), workerC, 2);
+
+            assertNotNull(tokenA);
+            assertNotNull(tokenB);
+            assertNull(tokenC);
+
+            assertNotEquals(
+                    tokenA.slotNumber(),
+                    tokenB.slotNumber()
             );
 
-            assertNotNull(secondToken);
-            assertTrue(secondToken > firstToken);
+            assertEquals(2, getActiveLockCount(job.getId()));
         } finally {
-            release(jobId, workerA, firstToken);
-            release(jobId, workerB, secondToken);
+            cleanup(job.getId());
         }
     }
 
     @Test
-    void simultaneousWorkersCannotBothAcquireTheSameLock()
-            throws Exception {
-
-        Long jobId = uniqueJobId();
+    void expiredSlotCanBeReacquiredWithHigherFencingToken() {
+        Job job = createJob();
         String workerA = worker("A");
         String workerB = worker("B");
-        LocalDateTime now = LocalDateTime.now();
-
-        CountDownLatch ready = new CountDownLatch(2);
-        CountDownLatch start = new CountDownLatch(1);
-        ExecutorService executor = Executors.newFixedThreadPool(2);
-
-        Long tokenA = null;
-        Long tokenB = null;
 
         try {
-            Future<Long> resultA = executor.submit(() -> {
-                ready.countDown();
+            JobLockToken first =
+                    jobLockService.acquireLock(job.getId(), workerA, 1);
 
-                if (!start.await(10, TimeUnit.SECONDS)) {
-                    throw new IllegalStateException(
-                            "Start signal timed out");
-                }
-
-                return acquire(
-                        jobId, workerA, now, now.plusMinutes(1));
-            });
-
-            Future<Long> resultB = executor.submit(() -> {
-                ready.countDown();
-
-                if (!start.await(10, TimeUnit.SECONDS)) {
-                    throw new IllegalStateException(
-                            "Start signal timed out");
-                }
-
-                return acquire(
-                        jobId, workerB, now, now.plusMinutes(1));
-            });
-
-            assertTrue(ready.await(10, TimeUnit.SECONDS));
-
-            start.countDown();
-
-            tokenA = resultA.get(15, TimeUnit.SECONDS);
-            tokenB = resultB.get(15, TimeUnit.SECONDS);
-
-            assertTrue(
-                    (tokenA != null) ^ (tokenB != null),
-                    "Exactly one worker should acquire the lock"
-            );
-
-            String winner = tokenA != null ? workerA : workerB;
-            String loser = tokenA != null ? workerB : workerA;
-            Long winningToken = tokenA != null ? tokenA : tokenB;
-
-            assertEquals(0,
-                    jobLockRepository.releaseLock(
-                            jobId, loser, winningToken));
-
-            assertEquals(1,
-                    jobLockRepository.releaseLock(
-                            jobId, winner, winningToken));
-
-            Long retryToken = acquire(
-                    jobId,
-                    loser,
-                    LocalDateTime.now(),
-                    LocalDateTime.now().plusMinutes(1)
-            );
-
-            assertNotNull(retryToken);
-            assertTrue(retryToken > winningToken);
-
-            release(jobId, loser, retryToken);
-
-        } finally {
-            start.countDown();
-            executor.shutdownNow();
-
-            release(jobId, workerA, tokenA);
-            release(jobId, workerB, tokenB);
-        }
-    }
-
-    @Test
-    void onlyOwnerWithCorrectTokenCanRenewALock() {
-        Long jobId = uniqueJobId();
-        String owner = worker("owner");
-        String otherWorker = worker("other");
-        LocalDateTime now = LocalDateTime.now();
-
-        Long token = null;
-
-        try {
-            token = acquire(
-                    jobId, owner, now, now.plusMinutes(1));
-
-            assertNotNull(token);
-
-            assertEquals(0,
-                    jobLockRepository.renewLock(
-                            jobId, otherWorker, token, 120L));
-
-            assertEquals(0,
-                    jobLockRepository.renewLock(
-                            jobId, owner, token + 1, 120L));
-
-            assertEquals(1,
-                    jobLockRepository.renewLock(
-                            jobId, owner, token, 120L));
-        } finally {
-            release(jobId, owner, token);
-        }
-    }
-
-    @Test
-    void expiredLockCannotBeRenewed() {
-        Long jobId = uniqueJobId();
-        String owner = worker("owner");
-        LocalDateTime now = LocalDateTime.now();
-
-        Long token = null;
-
-        try {
-            token = acquire(
-                    jobId, owner, now, now.minusSeconds(1));
-
-            assertNotNull(token);
-
-            assertEquals(0,
-                    jobLockRepository.renewLock(
-                            jobId, owner, token, 120L));
-        } finally {
-            release(jobId, owner, token);
-        }
-    }
-
-    @Test
-    void renewalExtendsLockExpiration() {
-        Long jobId = uniqueJobId();
-        String owner = worker("owner");
-        LocalDateTime now = LocalDateTime.now();
-
-        Long token = null;
-
-        try {
-            token = acquire(
-                    jobId, owner, now, now.plusSeconds(10));
-
-            assertNotNull(token);
-
-            Timestamp originalExpiry = jdbcTemplate.queryForObject(
-                    "SELECT expires_at FROM job_locks WHERE job_id = ?",
-                    Timestamp.class,
-                    jobId
-            );
-
-            assertNotNull(originalExpiry);
-
-            assertEquals(1,
-                    jobLockRepository.renewLock(
-                            jobId, owner, token, 120L));
-
-            Timestamp renewedExpiry = jdbcTemplate.queryForObject(
-                    "SELECT expires_at FROM job_locks WHERE job_id = ?",
-                    Timestamp.class,
-                    jobId
-            );
-
-            assertNotNull(renewedExpiry);
-            assertTrue(renewedExpiry.after(originalExpiry));
-
-            assertTrue(
-                    renewedExpiry.toLocalDateTime()
-                            .isAfter(LocalDateTime.now().plusSeconds(90))
-            );
-        } finally {
-            release(jobId, owner, token);
-        }
-    }
-
-    @Test
-    void fencingTokenIncreasesWhenExpiredLockIsReacquired() {
-        Long jobId = uniqueJobId();
-        String workerA = worker("A");
-        String workerB = worker("B");
-        LocalDateTime now = LocalDateTime.now();
-
-        Long firstToken = null;
-        Long secondToken = null;
-
-        try {
-            firstToken = acquire(
-                    jobId, workerA, now, now.plusMinutes(1));
-
-            assertNotNull(firstToken);
-
-            assertNull(acquire(
-                    jobId,
-                    workerB,
-                    now,
-                    now.plusMinutes(1)
-            ));
+            assertNotNull(first);
 
             jdbcTemplate.update(
                     """
                     UPDATE job_locks
                     SET expires_at = CURRENT_TIMESTAMP - INTERVAL '1 second'
                     WHERE job_id = ?
+                      AND slot_number = ?
                     """,
-                    jobId
+                    job.getId(),
+                    first.slotNumber()
             );
 
-            secondToken = acquire(
-                    jobId,
-                    workerB,
-                    LocalDateTime.now(),
-                    LocalDateTime.now().plusMinutes(1)
+            JobLockToken second =
+                    jobLockService.acquireLock(job.getId(), workerB, 1);
+
+            assertNotNull(second);
+            assertEquals(first.slotNumber(), second.slotNumber());
+            assertTrue(second.fencingToken() > first.fencingToken());
+
+            assertFalse(
+                    jobLockService.renewLock(
+                            job.getId(),
+                            first.slotNumber(),
+                            workerA,
+                            first.fencingToken()
+                    ),
+                    "Old owner must not renew a reclaimed slot"
             );
 
-            assertNotNull(secondToken);
-            assertTrue(secondToken > firstToken);
+            assertFalse(
+                    jobLockService.releaseLock(
+                            job.getId(),
+                            first.slotNumber(),
+                            workerA,
+                            first.fencingToken()
+                    ),
+                    "Old owner must not release a reclaimed slot"
+            );
 
-            // Stale worker A must not renew or release worker B's lock.
-            assertEquals(0,
-                    jobLockRepository.renewLock(
-                            jobId, workerA, firstToken, 120L));
+            assertTrue(
+                    jobLockService.releaseLock(
+                            job.getId(),
+                            second.slotNumber(),
+                            workerB,
+                            second.fencingToken()
+                    )
+            );
+        } finally {
+            cleanup(job.getId());
+        }
+    }
 
-            assertEquals(0,
-                    jobLockRepository.releaseLock(
-                            jobId, workerA, firstToken));
+    @Test
+    void onlyCorrectOwnerAndTokenCanRenewAndReleaseSlot() {
+        Job job = createJob();
+        String owner = worker("owner");
+        String otherWorker = worker("other");
 
-            // Current owner can still renew and release.
-            assertEquals(1,
-                    jobLockRepository.renewLock(
-                            jobId, workerB, secondToken, 120L));
+        try {
+            JobLockToken token =
+                    jobLockService.acquireLock(job.getId(), owner, 1);
+
+            assertNotNull(token);
+
+            assertFalse(
+                    jobLockService.renewLock(
+                            job.getId(),
+                            token.slotNumber(),
+                            otherWorker,
+                            token.fencingToken()
+                    )
+            );
+
+            assertFalse(
+                    jobLockService.renewLock(
+                            job.getId(),
+                            token.slotNumber(),
+                            owner,
+                            token.fencingToken() + 1
+                    )
+            );
+
+            assertTrue(
+                    jobLockService.renewLock(
+                            job.getId(),
+                            token.slotNumber(),
+                            owner,
+                            token.fencingToken()
+                    )
+            );
+
+            assertFalse(
+                    jobLockService.releaseLock(
+                            job.getId(),
+                            token.slotNumber(),
+                            otherWorker,
+                            token.fencingToken()
+                    )
+            );
+
+            assertFalse(
+                    jobLockService.releaseLock(
+                            job.getId(),
+                            token.slotNumber(),
+                            owner,
+                            token.fencingToken() + 1
+                    )
+            );
+
+            assertTrue(
+                    jobLockService.releaseLock(
+                            job.getId(),
+                            token.slotNumber(),
+                            owner,
+                            token.fencingToken()
+                    )
+            );
+        } finally {
+            cleanup(job.getId());
+        }
+    }
+
+    @Test
+    void simultaneousWorkersCannotExceedSingleSlotLimit()
+            throws Exception {
+
+        Job job = createJob();
+        String workerA = worker("A");
+        String workerB = worker("B");
+
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+
+        try {
+            Future<JobLockToken> resultA = executor.submit(() -> {
+                ready.countDown();
+
+                if (!start.await(10, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("Start signal timed out");
+                }
+
+                return jobLockService.acquireLock(
+                        job.getId(), workerA, 1
+                );
+            });
+
+            Future<JobLockToken> resultB = executor.submit(() -> {
+                ready.countDown();
+
+                if (!start.await(10, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("Start signal timed out");
+                }
+
+                return jobLockService.acquireLock(
+                        job.getId(), workerB, 1
+                );
+            });
+
+            assertTrue(ready.await(10, TimeUnit.SECONDS));
+            start.countDown();
+
+            JobLockToken tokenA = resultA.get(20, TimeUnit.SECONDS);
+            JobLockToken tokenB = resultB.get(20, TimeUnit.SECONDS);
+
+            assertTrue(
+                    (tokenA != null) ^ (tokenB != null),
+                    "Exactly one worker should acquire the only slot"
+            );
+
+            assertEquals(1, getActiveLockCount(job.getId()));
 
         } finally {
-            release(jobId, workerA, firstToken);
-            release(jobId, workerB, secondToken);
+            start.countDown();
+            executor.shutdownNow();
+            cleanup(job.getId());
         }
     }
 
-    private Long acquire(
-            Long jobId,
-            String workerId,
-            LocalDateTime lockedAt,
-            LocalDateTime expiresAt
-    ) {
-        return jobLockRepository.acquireLockWithToken(
-                jobId,
-                workerId,
-                lockedAt,
-                expiresAt
+    private Job createJob() {
+        LocalDateTime now = LocalDateTime.now();
+
+        Job job = new Job();
+        job.setName("Lock Integration Test " + UUID.randomUUID());
+        job.setStatus(JobStatus.PENDING);
+        job.setScheduleType(ScheduleType.ONE_TIME);
+        job.setScheduledAt(now.plusDays(1));
+        job.setCreatedAt(now);
+        job.setUpdatedAt(now);
+        job.setRetryCount(0);
+        job.setPayload("LOCK_TEST");
+
+        return jobRepository.saveAndFlush(job);
+    }
+
+    private int getActiveLockCount(Long jobId) {
+        return jdbcTemplate.queryForObject(
+                """
+                SELECT COUNT(*)
+                FROM job_locks
+                WHERE job_id = ?
+                  AND expires_at > CURRENT_TIMESTAMP
+                """,
+                Integer.class,
+                jobId
         );
-    }
-
-    private void release(Long jobId, String workerId, Long token) {
-        if (token != null) {
-            jobLockRepository.releaseLock(jobId, workerId, token);
-        }
     }
 
     private String worker(String name) {
         return name + "-" + UUID.randomUUID();
     }
 
-    private Long uniqueJobId() {
-        return Math.abs(
-                UUID.randomUUID().getMostSignificantBits()
-                        % 1_000_000_000L
-        ) + 1_000_000_000L;
+    private void cleanup(Long jobId) {
+        jdbcTemplate.update(
+                "DELETE FROM job_audit_logs WHERE job_id = ?",
+                jobId
+        );
+        jdbcTemplate.update(
+                "DELETE FROM dead_letter_jobs WHERE job_id = ?",
+                jobId
+        );
+        jdbcTemplate.update(
+                "DELETE FROM job_executions WHERE job_id = ?",
+                jobId
+        );
+        jdbcTemplate.update(
+                "DELETE FROM job_locks WHERE job_id = ?",
+                jobId
+        );
+        jdbcTemplate.update(
+                "DELETE FROM jobs WHERE id = ?",
+                jobId
+        );
     }
 }

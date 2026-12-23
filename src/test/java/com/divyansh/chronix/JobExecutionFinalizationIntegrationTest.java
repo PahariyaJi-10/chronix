@@ -1,4 +1,3 @@
-
 package com.divyansh.chronix;
 
 import com.divyansh.chronix.entity.Job;
@@ -9,6 +8,7 @@ import com.divyansh.chronix.repository.JobExecutionRepository;
 import com.divyansh.chronix.repository.JobRepository;
 import com.divyansh.chronix.service.JobExecutionFinalizationService;
 import com.divyansh.chronix.service.JobLockService;
+import com.divyansh.chronix.service.JobLockToken;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -61,13 +61,11 @@ class JobExecutionFinalizationIntegrationTest {
         String workerB = "worker-B-" + UUID.randomUUID();
 
         try {
-
-            // Worker A acquires the first lock.
-            Long tokenA = jobLockService.acquireLock(jobId, workerA);
+            JobLockToken tokenA =
+                    jobLockService.acquireLock(jobId, workerA, 1);
 
             assertNotNull(tokenA);
 
-            // Worker A starts its execution.
             JobExecution executionA = new JobExecution();
             executionA.setJob(job);
             executionA.setStatus(JobStatus.RUNNING);
@@ -79,30 +77,32 @@ class JobExecutionFinalizationIntegrationTest {
                             job,
                             executionA,
                             workerA,
-                            tokenA
+                            tokenA.slotNumber(),
+                            tokenA.fencingToken()
                     )
             );
 
-            // Simulate Worker A crashing and its lock expiring.
             jdbcTemplate.update(
                     """
                     UPDATE job_locks
                     SET expires_at = CURRENT_TIMESTAMP - INTERVAL '1 second'
                     WHERE job_id = ?
+                      AND slot_number = ?
                     """,
-                    jobId
+                    jobId,
+                    tokenA.slotNumber()
             );
 
-            // Worker B takes over the expired lock.
-            Long tokenB = jobLockService.acquireLock(jobId, workerB);
+            JobLockToken tokenB =
+                    jobLockService.acquireLock(jobId, workerB, 1);
 
             assertNotNull(tokenB);
+            assertEquals(tokenA.slotNumber(), tokenB.slotNumber());
             assertTrue(
-                    tokenB > tokenA,
+                    tokenB.fencingToken() > tokenA.fencingToken(),
                     "New worker must receive a higher fencing token"
             );
 
-            // Worker B starts its execution.
             JobExecution executionB = new JobExecution();
             executionB.setJob(job);
             executionB.setStatus(JobStatus.RUNNING);
@@ -114,11 +114,11 @@ class JobExecutionFinalizationIntegrationTest {
                             job,
                             executionB,
                             workerB,
-                            tokenB
+                            tokenB.slotNumber(),
+                            tokenB.fencingToken()
                     )
             );
 
-            // Old Worker A wakes up and tries to finalize.
             executionA.setStatus(JobStatus.FAILED);
             executionA.setErrorMessage(
                     "Stale worker attempted to finalize"
@@ -131,15 +131,12 @@ class JobExecutionFinalizationIntegrationTest {
                             job,
                             executionA,
                             workerA,
-                            tokenA
+                            tokenA.slotNumber(),
+                            tokenA.fencingToken()
                     );
 
-            assertFalse(
-                    staleWorkerResult,
-                    "Stale worker must not be allowed to finalize"
-            );
+            assertFalse(staleWorkerResult);
 
-            // Verify Worker A's rejected result was not persisted.
             Job jobAfterStaleAttempt = jobRepository.findById(jobId)
                     .orElseThrow();
 
@@ -157,7 +154,6 @@ class JobExecutionFinalizationIntegrationTest {
                     savedExecutionA.getStatus()
             );
 
-            // Worker B completes successfully.
             Job currentJob = jobRepository.findById(jobId)
                     .orElseThrow();
 
@@ -169,22 +165,16 @@ class JobExecutionFinalizationIntegrationTest {
                             currentJob,
                             executionB,
                             workerB,
-                            tokenB
+                            tokenB.slotNumber(),
+                            tokenB.fencingToken()
                     );
 
-            assertTrue(
-                    workerBResult,
-                    "Current lock owner must be allowed to finalize"
-            );
+            assertTrue(workerBResult);
 
-            // Verify final database state.
             Job finalJob = jobRepository.findById(jobId)
                     .orElseThrow();
 
-            assertEquals(
-                    JobStatus.COMPLETED,
-                    finalJob.getStatus()
-            );
+            assertEquals(JobStatus.COMPLETED, finalJob.getStatus());
 
             JobExecution finalExecutionB =
                     jobExecutionRepository.findById(executionB.getId())
@@ -197,7 +187,6 @@ class JobExecutionFinalizationIntegrationTest {
 
             assertNotNull(finalExecutionB.getFinishedAt());
 
-            // Worker A must still have no successful finalization.
             JobExecution finalExecutionA =
                     jobExecutionRepository.findById(executionA.getId())
                             .orElseThrow();
@@ -210,27 +199,22 @@ class JobExecutionFinalizationIntegrationTest {
             assertNull(finalExecutionA.getFinishedAt());
 
         } finally {
-
             jdbcTemplate.update(
                     "DELETE FROM job_audit_logs WHERE job_id = ?",
                     jobId
             );
-
             jdbcTemplate.update(
                     "DELETE FROM dead_letter_jobs WHERE job_id = ?",
                     jobId
             );
-
             jdbcTemplate.update(
                     "DELETE FROM job_executions WHERE job_id = ?",
                     jobId
             );
-
             jdbcTemplate.update(
                     "DELETE FROM job_locks WHERE job_id = ?",
                     jobId
             );
-
             jdbcTemplate.update(
                     "DELETE FROM jobs WHERE id = ?",
                     jobId

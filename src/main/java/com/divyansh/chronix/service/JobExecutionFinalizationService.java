@@ -45,10 +45,11 @@ public class JobExecutionFinalizationService {
             Job job,
             JobExecution execution,
             String lockOwner,
+            Integer slotNumber,
             Long fencingToken
     ) {
 
-        if (!ownsValidLock(job, lockOwner, fencingToken)) {
+        if (!ownsValidLock(job, slotNumber, lockOwner, fencingToken)) {
             return false;
         }
 
@@ -69,11 +70,12 @@ public class JobExecutionFinalizationService {
             Job job,
             JobExecution execution,
             String lockOwner,
+            Integer slotNumber,
             Long fencingToken
     ) {
 
         // This row lock serializes finalization against lock takeover.
-        if (!ownsValidLock(job, lockOwner, fencingToken)) {
+        if (!ownsValidLock(job, slotNumber, lockOwner, fencingToken)) {
             return false;
         }
 
@@ -139,12 +141,14 @@ public class JobExecutionFinalizationService {
 
     private boolean ownsValidLock(
             Job job,
+            Integer slotNumber,
             String lockOwner,
             Long fencingToken
     ) {
 
         return jobLockRepository.findValidLockForUpdate(
                 job.getId(),
+                slotNumber,
                 lockOwner,
                 fencingToken
         ).isPresent();

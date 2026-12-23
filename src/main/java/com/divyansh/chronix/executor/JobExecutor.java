@@ -11,6 +11,7 @@ import com.divyansh.chronix.repository.JobRepository;
 import com.divyansh.chronix.service.JobAuditLogService;
 import com.divyansh.chronix.service.JobExecutionFinalizationService;
 import com.divyansh.chronix.service.JobLockService;
+import com.divyansh.chronix.service.JobLockToken;
 import com.divyansh.chronix.service.RateLimitService;
 
 import org.springframework.beans.factory.annotation.Autowired;
@@ -88,32 +89,6 @@ public class JobExecutor {
     @Async("chronixTaskExecutor")
     public void execute(Job job) {
 
-        // Step 1: Enforce per-job concurrency limit.
-        Integer maxConcurrent = job.getMaxConcurrentExecutions();
-
-        if (maxConcurrent != null) {
-
-            long runningExecutions =
-                    jobExecutionRepository.countByJobIdAndStatus(
-                            job.getId(),
-                            JobStatus.RUNNING
-                    );
-
-            if (runningExecutions >= maxConcurrent) {
-
-                rescheduleJob(job, CONCURRENCY_RETRY_DELAY_SECONDS);
-
-                System.out.println(
-                        "Concurrency limit reached for Job: "
-                                + job.getName()
-                                + " | Running: " + runningExecutions
-                                + " | Maximum: " + maxConcurrent
-                );
-
-                return;
-            }
-        }
-
         // Step 2: Enforce rate limit.
         if (rateLimitService.isRateLimitExceeded(job)) {
 
@@ -136,12 +111,13 @@ public class JobExecutor {
         String lockOwner =
                 workerId + ":" + UUID.randomUUID();
 
-        Long fencingToken = jobLockService.acquireLock(
+        JobLockToken lockToken = jobLockService.acquireLock(
                 job.getId(),
-                lockOwner
+                lockOwner,
+                job.getMaxConcurrentExecutions()
         );
 
-        if (fencingToken == null) {
+        if (lockToken == null) {
 
             rescheduleJob(
                     job,
@@ -149,13 +125,16 @@ public class JobExecutor {
             );
 
             System.out.println(
-                    "Distributed lock unavailable for Job: "
+                    "No distributed lock slot available for Job: "
                             + job.getName()
                             + " | Worker: " + workerId
             );
 
             return;
         }
+
+        Integer slotNumber = lockToken.slotNumber();
+        Long fencingToken = lockToken.fencingToken();
 
         JobExecution execution = null;
 
@@ -183,6 +162,7 @@ public class JobExecutor {
                     job,
                     execution,
                     lockOwner,
+                    slotNumber,
                     fencingToken
             );
 
@@ -219,6 +199,7 @@ public class JobExecutor {
                             boolean renewed =
                                     jobLockService.renewLock(
                                             job.getId(),
+                                            slotNumber,
                                             lockOwner,
                                             fencingToken
                                     );
@@ -434,6 +415,7 @@ public class JobExecutor {
                                     job,
                                     execution,
                                     lockOwner,
+                                    slotNumber,
                                     fencingToken
                             );
 
@@ -464,6 +446,7 @@ public class JobExecutor {
                     boolean released =
                             jobLockService.releaseLock(
                                     job.getId(),
+                                    slotNumber,
                                     lockOwner,
                                     fencingToken
                             );

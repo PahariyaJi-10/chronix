@@ -1,4 +1,3 @@
-
 package com.divyansh.chronix.entity;
 
 import jakarta.persistence.*;
@@ -9,8 +8,8 @@ import java.time.LocalDateTime;
         name = "job_locks",
         uniqueConstraints = {
                 @UniqueConstraint(
-                        name = "uk_job_locks_job_id",
-                        columnNames = "job_id"
+                        name = "uk_job_locks_job_slot",
+                        columnNames = {"job_id", "slot_number"}
                 )
         }
 )
@@ -20,8 +19,11 @@ public class JobLock {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @Column(name = "job_id", nullable = false, unique = true)
+    @Column(name = "job_id", nullable = false)
     private Long jobId;
+
+    @Column(name = "slot_number", nullable = false)
+    private Integer slotNumber;
 
     @Column(name = "locked_by", nullable = false)
     private String lockedBy;
@@ -48,6 +50,14 @@ public class JobLock {
 
     public void setJobId(Long jobId) {
         this.jobId = jobId;
+    }
+
+    public Integer getSlotNumber() {
+        return slotNumber;
+    }
+
+    public void setSlotNumber(Integer slotNumber) {
+        this.slotNumber = slotNumber;
     }
 
     public String getLockedBy() {
