@@ -250,6 +250,96 @@ class JobExecutionFlowIntegrationTest {
         }
     }
 
+@Test
+void repeatedlyTimedOutJobShouldMoveToDeadLetterQueueExactlyOnce()
+        throws Exception {
+
+    Job job = createJob("Repeated Timeout Integration Test", "TIMEOUT");
+    Long jobId = job.getId();
+
+    try {
+
+        for (int attempt = 1; attempt <= 3; attempt++) {
+
+            Job currentJob = jobRepository.findById(jobId)
+                    .orElseThrow();
+
+            jobExecutor.execute(currentJob);
+
+            JobExecution execution = waitForAttempt(jobId, attempt);
+
+            assertEquals(JobStatus.FAILED, execution.getStatus());
+            assertEquals(attempt, execution.getAttemptNumber());
+
+            assertEquals(
+                    "Job execution timed out after 10 seconds",
+                    execution.getErrorMessage()
+            );
+
+            Job updatedJob = jobRepository.findById(jobId)
+                    .orElseThrow();
+
+            if (attempt < 3) {
+                assertEquals(JobStatus.PENDING, updatedJob.getStatus());
+            } else {
+                assertEquals(JobStatus.FAILED, updatedJob.getStatus());
+            }
+
+            assertEquals(attempt, updatedJob.getRetryCount());
+        }
+
+        List<JobExecution> executions =
+                jobExecutionRepository
+                        .findByJobIdOrderByStartedAtDesc(jobId);
+
+        assertEquals(3, executions.size());
+
+        Integer dlqCount = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM dead_letter_jobs WHERE job_id = ?",
+                Integer.class,
+                jobId
+        );
+
+        assertEquals(1, dlqCount);
+
+        Integer attempts = jdbcTemplate.queryForObject(
+                "SELECT attempt_count FROM dead_letter_jobs WHERE job_id = ?",
+                Integer.class,
+                jobId
+        );
+
+        assertEquals(3, attempts);
+
+        String errorMessage = jdbcTemplate.queryForObject(
+                "SELECT error_message FROM dead_letter_jobs WHERE job_id = ?",
+                String.class,
+                jobId
+        );
+
+        assertEquals(
+                "Job execution timed out after 10 seconds",
+                errorMessage
+        );
+
+        String payload = jdbcTemplate.queryForObject(
+                "SELECT payload FROM dead_letter_jobs WHERE job_id = ?",
+                String.class,
+                jobId
+        );
+
+        assertEquals("TIMEOUT", payload);
+
+        assertEquals(
+                0,
+                getLockCount(jobId),
+                "Distributed lock should be released after timeout"
+        );
+
+    } finally {
+        cleanup(jobId);
+    }
+}
+
     @Test
     void multipleWorkersShouldNotExecuteSameJobSimultaneously()
             throws Exception {
