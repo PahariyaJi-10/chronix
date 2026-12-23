@@ -16,6 +16,10 @@ public class JobExecution {
     @JoinColumn(name = "job_id", nullable = false)
     private Job job;
 
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "job_run_id")
+    private JobRun jobRun;
+
     @Enumerated(EnumType.STRING)
     private JobStatus status;
 
@@ -45,6 +49,14 @@ public class JobExecution {
 
     public void setJob(Job job) {
         this.job = job;
+    }
+
+    public JobRun getJobRun() {
+        return jobRun;
+    }
+
+    public void setJobRun(JobRun jobRun) {
+        this.jobRun = jobRun;
     }
 
     public JobStatus getStatus() {
