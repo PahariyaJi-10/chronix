@@ -1,3 +1,4 @@
+
 package com.divyansh.chronix.entity;
 
 import jakarta.persistence.*;
@@ -12,9 +13,13 @@ public class DeadLetterJob {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @OneToOne(fetch = FetchType.LAZY)
+    @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "job_id", nullable = false)
     private Job job;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "job_run_id")
+    private JobRun jobRun;
 
     private String jobName;
 
@@ -45,6 +50,14 @@ public class DeadLetterJob {
 
     public void setJob(Job job) {
         this.job = job;
+    }
+
+    public JobRun getJobRun() {
+        return jobRun;
+    }
+
+    public void setJobRun(JobRun jobRun) {
+        this.jobRun = jobRun;
     }
 
     public String getJobName() {

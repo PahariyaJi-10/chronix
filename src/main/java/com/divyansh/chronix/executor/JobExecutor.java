@@ -3,11 +3,14 @@ package com.divyansh.chronix.executor;
 
 import com.divyansh.chronix.entity.Job;
 import com.divyansh.chronix.entity.JobExecution;
+import com.divyansh.chronix.entity.JobRun;
+import com.divyansh.chronix.entity.JobRunStatus;
+import com.divyansh.chronix.entity.JobRunTriggerType;
 import com.divyansh.chronix.entity.JobStatus;
-import com.divyansh.chronix.entity.ScheduleType;
-import com.divyansh.chronix.repository.DeadLetterJobRepository;
 import com.divyansh.chronix.repository.JobExecutionRepository;
 import com.divyansh.chronix.repository.JobRepository;
+import com.divyansh.chronix.repository.JobRunRepository;
+import com.divyansh.chronix.service.ChronixMetricsService;
 import com.divyansh.chronix.service.JobAuditLogService;
 import com.divyansh.chronix.service.JobExecutionFinalizationService;
 import com.divyansh.chronix.service.JobLockService;
@@ -17,7 +20,6 @@ import com.divyansh.chronix.service.RateLimitService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Async;
-import org.springframework.scheduling.support.CronExpression;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
@@ -37,18 +39,17 @@ import java.util.concurrent.atomic.AtomicReference;
 @Service
 public class JobExecutor {
 
-    private static final int MAX_RETRIES = 3;
-
     private static final long CONCURRENCY_RETRY_DELAY_SECONDS = 10;
-
     private static final long LOCK_RENEWAL_INTERVAL_SECONDS = 20;
 
     private final JobRepository jobRepository;
     private final JobExecutionRepository jobExecutionRepository;
+    private final JobRunRepository jobRunRepository;
     private final JobAuditLogService jobAuditLogService;
     private final RateLimitService rateLimitService;
     private final JobLockService jobLockService;
     private final ScheduledExecutorService lockRenewalExecutor;
+    private final ChronixMetricsService chronixMetricsService;
 
     private JobExecutionFinalizationService finalizationService;
 
@@ -71,25 +72,79 @@ public class JobExecutor {
     public JobExecutor(
             JobRepository jobRepository,
             JobExecutionRepository jobExecutionRepository,
-            DeadLetterJobRepository deadLetterJobRepository,
+            JobRunRepository jobRunRepository,
             JobAuditLogService jobAuditLogService,
             RateLimitService rateLimitService,
             JobLockService jobLockService,
-            ScheduledExecutorService lockRenewalExecutor
+            ScheduledExecutorService lockRenewalExecutor,
+            ChronixMetricsService chronixMetricsService
     ) {
 
         this.jobRepository = jobRepository;
         this.jobExecutionRepository = jobExecutionRepository;
+        this.jobRunRepository = jobRunRepository;
         this.jobAuditLogService = jobAuditLogService;
         this.rateLimitService = rateLimitService;
         this.jobLockService = jobLockService;
         this.lockRenewalExecutor = lockRenewalExecutor;
+        this.chronixMetricsService = chronixMetricsService;
     }
+
+    // ---------------------------------------------------------
+    // LEGACY ENTRY POINT
+    // ---------------------------------------------------------
 
     @Async("chronixTaskExecutor")
     public void execute(Job job) {
 
-        // Step 2: Enforce rate limit.
+        if (job == null) {
+            return;
+        }
+
+        JobRun jobRun = new JobRun();
+
+        LocalDateTime now = LocalDateTime.now();
+
+        jobRun.setJob(job);
+        jobRun.setStatus(JobRunStatus.PENDING);
+        jobRun.setTriggerType(JobRunTriggerType.MANUAL);
+        jobRun.setOccurrenceKey("legacy-" + UUID.randomUUID());
+        jobRun.setScheduledFor(now);
+        jobRun.setCreatedAt(now);
+        jobRun.setUpdatedAt(now);
+        jobRun.setAttemptCount(0);
+
+        JobRun savedRun = jobRunRepository.saveAndFlush(jobRun);
+
+        processExecution(job, savedRun);
+    }
+
+    // ---------------------------------------------------------
+    // JOB RUN ENTRY POINT
+    // ---------------------------------------------------------
+
+    @Async("chronixTaskExecutor")
+    public void execute(Job job, JobRun jobRun) {
+
+        if (job == null || jobRun == null) {
+            return;
+        }
+
+        processExecution(job, jobRun);
+    }
+
+    // ---------------------------------------------------------
+    // MAIN EXECUTION FLOW
+    // ---------------------------------------------------------
+
+    private void processExecution(Job job, JobRun jobRun) {
+
+        if (jobRun.getStatus() != JobRunStatus.PENDING) {
+            return;
+        }
+
+        // Step 1: Rate limit check.
+
         if (rateLimitService.isRateLimitExceeded(job)) {
 
             long delaySeconds =
@@ -97,19 +152,20 @@ public class JobExecutor {
                             ? job.getRateLimitWindowSeconds()
                             : 60;
 
-            rescheduleJob(job, delaySeconds);
+            deferRun(jobRun, delaySeconds);
 
             System.out.println(
                     "Rate limit reached for Job: "
                             + job.getName()
+                            + " | Run: " + jobRun.getId()
             );
 
             return;
         }
 
-        // Step 3: Acquire distributed lock and fencing token.
-        String lockOwner =
-                workerId + ":" + UUID.randomUUID();
+        // Step 2: Acquire distributed lock.
+
+        String lockOwner = workerId + ":" + UUID.randomUUID();
 
         JobLockToken lockToken = jobLockService.acquireLock(
                 job.getId(),
@@ -119,15 +175,12 @@ public class JobExecutor {
 
         if (lockToken == null) {
 
-            rescheduleJob(
-                    job,
-                    CONCURRENCY_RETRY_DELAY_SECONDS
-            );
+            deferRun(jobRun, CONCURRENCY_RETRY_DELAY_SECONDS);
 
             System.out.println(
                     "No distributed lock slot available for Job: "
                             + job.getName()
-                            + " | Worker: " + workerId
+                            + " | Run: " + jobRun.getId()
             );
 
             return;
@@ -137,10 +190,11 @@ public class JobExecutor {
         Long fencingToken = lockToken.fencingToken();
 
         JobExecution execution = null;
-
         Future<?> future = null;
-
         ScheduledFuture<?> renewalTask = null;
+
+        boolean started = false;
+        boolean activeMetricTracked = false;
 
         AtomicBoolean lockLost = new AtomicBoolean(false);
 
@@ -149,17 +203,24 @@ public class JobExecutor {
 
         try {
 
-            // Step 4: Create execution record.
+            // Step 3: Create execution attempt.
+
             execution = new JobExecution();
 
             execution.setJob(job);
+            execution.setJobRun(jobRun);
             execution.setStatus(JobStatus.RUNNING);
             execution.setStartedAt(LocalDateTime.now());
-            execution.setAttemptNumber(job.getRetryCount() + 1);
 
-            // Initial execution save must also validate ownership.
-            boolean started = finalizationService.startExecution(
+            execution.setAttemptNumber(
+                    (jobRun.getAttemptCount() == null
+                            ? 0
+                            : jobRun.getAttemptCount()) + 1
+            );
+
+            started = finalizationService.startExecution(
                     job,
+                    jobRun,
                     execution,
                     lockOwner,
                     slotNumber,
@@ -171,22 +232,31 @@ public class JobExecutor {
                 lockLost.set(true);
 
                 System.err.println(
-                        "Execution rejected because lock ownership "
-                                + "was lost. Job: " + job.getName()
+                        "Execution rejected. Lock ownership lost "
+                                + "or JobRun is no longer pending. Run: "
+                                + jobRun.getId()
                 );
 
                 return;
             }
 
+            // Track active execution only after successful start.
+
+            chronixMetricsService.incrementActiveJobs();
+            activeMetricTracked = true;
+
             System.out.println(
                     "Executing Job: " + job.getName()
+                            + " | Run: " + jobRun.getId()
                             + " | Attempt: "
                             + execution.getAttemptNumber()
                             + " | Worker: " + workerId
+                            + " | Slot: " + slotNumber
                             + " | Fencing Token: " + fencingToken
             );
 
-            // Step 5: Automatically renew lock.
+            // Step 4: Lock renewal.
+
             renewalTask = lockRenewalExecutor.scheduleWithFixedDelay(
                     () -> {
 
@@ -196,21 +266,20 @@ public class JobExecutor {
 
                         try {
 
-                            boolean renewed =
-                                    jobLockService.renewLock(
-                                            job.getId(),
-                                            slotNumber,
-                                            lockOwner,
-                                            fencingToken
-                                    );
+                            boolean renewed = jobLockService.renewLock(
+                                    job.getId(),
+                                    slotNumber,
+                                    lockOwner,
+                                    fencingToken
+                            );
 
                             if (!renewed) {
 
                                 lockLost.set(true);
 
                                 System.err.println(
-                                        "Lock renewal failed for Job: "
-                                                + job.getName()
+                                        "Lock renewal failed for Run: "
+                                                + jobRun.getId()
                                 );
 
                                 Future<?> activeFuture =
@@ -226,8 +295,8 @@ public class JobExecutor {
                             lockLost.set(true);
 
                             System.err.println(
-                                    "Lock renewal error for Job: "
-                                            + job.getName()
+                                    "Lock renewal error for Run: "
+                                            + jobRun.getId()
                                             + " | " + e.getMessage()
                             );
 
@@ -245,7 +314,8 @@ public class JobExecutor {
                     TimeUnit.SECONDS
             );
 
-            // Step 6: Submit actual job work.
+            // Step 5: Execute actual job work.
+
             future = jobWorkExecutor.submit(() -> {
 
                 try {
@@ -287,13 +357,11 @@ public class JobExecutor {
 
             activeWorkFuture.set(future);
 
-            // Step 7: Wait for completion.
+            // Step 6: Wait for execution completion.
+
             try {
 
-                future.get(
-                        timeoutSeconds,
-                        TimeUnit.SECONDS
-                );
+                future.get(timeoutSeconds, TimeUnit.SECONDS);
 
                 if (lockLost.get()) {
                     throw new CancellationException(
@@ -303,10 +371,9 @@ public class JobExecutor {
 
                 execution.setStatus(JobStatus.COMPLETED);
 
-                scheduleNextExecution(job);
-
                 System.out.println(
                         "Completed Job: " + job.getName()
+                                + " | Run: " + jobRun.getId()
                 );
 
             } catch (TimeoutException e) {
@@ -314,7 +381,6 @@ public class JobExecutor {
                 future.cancel(true);
 
                 handleFailure(
-                        job,
                         execution,
                         "Job execution timed out after "
                                 + timeoutSeconds + " seconds"
@@ -327,14 +393,13 @@ public class JobExecutor {
                 if (lockLost.get()) {
 
                     System.err.println(
-                            "Execution abandoned because lock was lost: "
-                                    + job.getName()
+                            "Execution abandoned because lock was lost. "
+                                    + "Run: " + jobRun.getId()
                     );
 
                 } else {
 
                     handleFailure(
-                            job,
                             execution,
                             "Job execution was cancelled"
                     );
@@ -349,11 +414,7 @@ public class JobExecutor {
                                 ? cause.getMessage()
                                 : "Job execution failed";
 
-                handleFailure(
-                        job,
-                        execution,
-                        errorMessage
-                );
+                handleFailure(execution, errorMessage);
 
             } catch (InterruptedException e) {
 
@@ -362,7 +423,6 @@ public class JobExecutor {
                 Thread.currentThread().interrupt();
 
                 handleFailure(
-                        job,
                         execution,
                         "Job executor thread was interrupted"
                 );
@@ -370,7 +430,6 @@ public class JobExecutor {
             } catch (Exception e) {
 
                 handleFailure(
-                        job,
                         execution,
                         e.getMessage() != null
                                 ? e.getMessage()
@@ -380,10 +439,9 @@ public class JobExecutor {
 
         } catch (Exception e) {
 
-            if (execution != null && !lockLost.get()) {
+            if (started && execution != null && !lockLost.get()) {
 
                 handleFailure(
-                        job,
                         execution,
                         e.getMessage() != null
                                 ? e.getMessage()
@@ -393,26 +451,30 @@ public class JobExecutor {
             } else {
 
                 System.err.println(
-                        "Execution could not be started or continued: "
-                                + e.getMessage()
+                        "Execution could not be started or continued. "
+                                + "Run: " + jobRun.getId()
+                                + " | Error: " + e.getMessage()
                 );
             }
 
         } finally {
 
-            // Step 8: Stop lock renewal.
+            // Step 7: Stop lock renewal.
+
             if (renewalTask != null) {
                 renewalTask.cancel(false);
             }
 
-            // Step 9: Finalize only if ownership is still valid.
+            // Step 8: Finalize execution.
+
             try {
 
-                if (execution != null && !lockLost.get()) {
+                if (started && execution != null && !lockLost.get()) {
 
                     boolean finalized =
                             finalizationService.finishExecution(
                                     job,
+                                    jobRun,
                                     execution,
                                     lockOwner,
                                     slotNumber,
@@ -425,7 +487,16 @@ public class JobExecutor {
 
                         System.err.println(
                                 "Stale worker rejected during finalization. "
-                                        + "Job: " + job.getName()
+                                        + "Run: " + jobRun.getId()
+                        );
+
+                    } else {
+
+                        chronixMetricsService.recordExecution(
+                                execution.getStatus() == JobStatus.COMPLETED,
+                                execution.getAttemptNumber(),
+                                execution.getStartedAt(),
+                                execution.getFinishedAt()
                         );
                     }
                 }
@@ -433,170 +504,100 @@ public class JobExecutor {
             } catch (Exception e) {
 
                 System.err.println(
-                        "Execution finalization failed for Job: "
-                                + job.getName()
+                        "Execution finalization failed. Run: "
+                                + jobRun.getId()
                                 + " | Error: " + e.getMessage()
                 );
 
             } finally {
 
-                // Release only this exact fencing-token lock.
+                // Step 9: Release exact lock token.
+
                 try {
 
-                    boolean released =
-                            jobLockService.releaseLock(
-                                    job.getId(),
-                                    slotNumber,
-                                    lockOwner,
-                                    fencingToken
-                            );
+                    boolean released = jobLockService.releaseLock(
+                            job.getId(),
+                            slotNumber,
+                            lockOwner,
+                            fencingToken
+                    );
 
                     if (released) {
 
                         System.out.println(
-                                "Distributed lock released for Job: "
-                                        + job.getName()
+                                "Distributed lock released. Run: "
+                                        + jobRun.getId()
                         );
 
                     } else {
 
                         System.err.println(
-                                "Lock release skipped or rejected for Job: "
-                                        + job.getName()
+                                "Lock release skipped or rejected. Run: "
+                                        + jobRun.getId()
                         );
                     }
 
                 } catch (Exception e) {
 
                     System.err.println(
-                            "Error releasing lock for Job: "
-                                    + job.getName()
-                                    + " | " + e.getMessage()
+                            "Error releasing lock. Run: "
+                                    + jobRun.getId()
+                                    + " | Error: " + e.getMessage()
                     );
+                }
+
+                // Always decrement active gauge for a tracked execution.
+
+                if (activeMetricTracked) {
+                    chronixMetricsService.decrementActiveJobs();
                 }
             }
         }
     }
 
-    private void rescheduleJob(
-            Job job,
+    // ---------------------------------------------------------
+    // ATOMICALLY DEFER A PENDING JOB RUN
+    // ---------------------------------------------------------
+
+    private void deferRun(
+            JobRun jobRun,
             long delaySeconds
     ) {
 
-        LocalDateTime nextAttempt =
-                LocalDateTime.now().plusSeconds(delaySeconds);
+        LocalDateTime now = LocalDateTime.now();
 
-        job.setScheduledAt(nextAttempt);
-        job.setStatus(JobStatus.PENDING);
-        job.setUpdatedAt(LocalDateTime.now());
+        int updated = jobRunRepository.deferPendingRun(
+                jobRun.getId(),
+                JobRunStatus.PENDING,
+                now.plusSeconds(delaySeconds),
+                now
+        );
 
-        jobRepository.save(job);
+        if (updated == 0) {
+
+            System.out.println(
+                    "Deferral skipped because JobRun is no longer pending. "
+                            + "Run: " + jobRun.getId()
+            );
+        }
     }
 
+    // ---------------------------------------------------------
+    // MARK EXECUTION FAILURE
+    // ---------------------------------------------------------
+
     private void handleFailure(
-            Job job,
             JobExecution execution,
             String errorMessage
     ) {
 
-        int retries = job.getRetryCount() + 1;
-
-        job.setRetryCount(retries);
-
         execution.setStatus(JobStatus.FAILED);
         execution.setErrorMessage(errorMessage);
 
-        if (retries < MAX_RETRIES) {
-
-            job.setStatus(JobStatus.PENDING);
-
-            System.out.println(
-                    "Retry " + retries
-                            + " scheduled for: " + job.getName()
-            );
-
-        } else {
-
-            job.setStatus(JobStatus.FAILED);
-
-            System.out.println(
-                    "Job permanently failed: " + job.getName()
-            );
-        }
-    }
-
-    private void scheduleNextExecution(Job job) {
-
-        ScheduleType scheduleType = job.getScheduleType();
-
-        if (scheduleType == null
-                || scheduleType == ScheduleType.ONE_TIME) {
-
-            job.setStatus(JobStatus.COMPLETED);
-            return;
-        }
-
-        LocalDateTime currentScheduledTime =
-                job.getScheduledAt();
-
-        LocalDateTime nextScheduledTime;
-
-        switch (scheduleType) {
-
-            case HOURLY:
-
-                nextScheduledTime =
-                        currentScheduledTime.plusHours(1);
-                break;
-
-            case DAILY:
-
-                nextScheduledTime =
-                        currentScheduledTime.plusDays(1);
-                break;
-
-            case CRON:
-
-                if (job.getCronExpression() == null
-                        || job.getCronExpression().isBlank()) {
-
-                    throw new IllegalArgumentException(
-                            "Cron expression is required for CRON schedule"
-                    );
-                }
-
-                CronExpression cron =
-                        CronExpression.parse(
-                                job.getCronExpression()
-                        );
-
-                nextScheduledTime =
-                        cron.next(currentScheduledTime);
-
-                if (nextScheduledTime == null) {
-
-                    throw new IllegalArgumentException(
-                            "Unable to calculate next execution time"
-                    );
-                }
-
-                break;
-
-            default:
-
-                job.setStatus(JobStatus.COMPLETED);
-                return;
-        }
-
-        job.setScheduledAt(nextScheduledTime);
-        job.setRetryCount(0);
-        job.setStatus(JobStatus.PENDING);
-
         System.out.println(
-                "Next execution scheduled for: "
-                        + job.getName()
-                        + " | Next run: "
-                        + nextScheduledTime
+                "Execution attempt failed. Attempt: "
+                        + execution.getAttemptNumber()
+                        + " | Error: " + errorMessage
         );
     }
 }

@@ -1,3 +1,4 @@
+
 package com.divyansh.chronix.repository;
 
 import com.divyansh.chronix.entity.Job;
@@ -46,6 +47,26 @@ public interface JobRepository extends JpaRepository<Job, Long> {
             @Param("scheduledAt") LocalDateTime scheduledAt
     );
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+            SELECT j
+            FROM Job j
+            WHERE j.status IN :statuses
+            AND j.scheduledAt <= :scheduledAt
+            ORDER BY
+                CASE j.priority
+                    WHEN com.divyansh.chronix.entity.JobPriority.HIGH THEN 1
+                    WHEN com.divyansh.chronix.entity.JobPriority.MEDIUM THEN 2
+                    WHEN com.divyansh.chronix.entity.JobPriority.LOW THEN 3
+                    ELSE 4
+                END,
+                j.scheduledAt ASC
+            """)
+    List<Job> findDueJobsForUpdate(
+            @Param("statuses") List<JobStatus> statuses,
+            @Param("scheduledAt") LocalDateTime scheduledAt
+    );
+
     // Claim a job for execution
     @Modifying
     @Query("""
@@ -65,10 +86,7 @@ public interface JobRepository extends JpaRepository<Job, Long> {
     // Count jobs by status
     long countByStatus(JobStatus status);
 
-    // =========================================================
-    // Basic Filters
-    // =========================================================
-
+    // Basic filters
     List<Job> findByStatus(JobStatus status);
 
     List<Job> findByPriority(JobPriority priority);
@@ -77,10 +95,7 @@ public interface JobRepository extends JpaRepository<Job, Long> {
 
     List<Job> findByScheduleType(ScheduleType scheduleType);
 
-    // =========================================================
-    // Combined Filters
-    // =========================================================
-
+    // Combined filters
     List<Job> findByStatusAndPriority(
             JobStatus status,
             JobPriority priority
@@ -101,10 +116,7 @@ public interface JobRepository extends JpaRepository<Job, Long> {
             JobType type
     );
 
-    // =========================================================
     // Pagination
-    // =========================================================
-
     Page<Job> findAll(Pageable pageable);
 
     Page<Job> findByStatus(
@@ -127,10 +139,7 @@ public interface JobRepository extends JpaRepository<Job, Long> {
             Pageable pageable
     );
 
-    // =========================================================
-    // Pagination + Combined Filters
-    // =========================================================
-
+    // Pagination + combined filters
     Page<Job> findByStatusAndPriority(
             JobStatus status,
             JobPriority priority,
@@ -155,74 +164,48 @@ public interface JobRepository extends JpaRepository<Job, Long> {
             Pageable pageable
     );
 
-    // =========================================================
-    // Search by Job Name
-    // =========================================================
-
+    // Search by job name
     Page<Job> findByNameContainingIgnoreCase(
             String name,
             Pageable pageable
     );
 
-    // =========================================================
-    // Search + Status
-    // =========================================================
-
+    // Search + status
     Page<Job> findByNameContainingIgnoreCaseAndStatus(
             String name,
             JobStatus status,
             Pageable pageable
     );
 
-    // =========================================================
-    // Search + Priority
-    // =========================================================
-
+    // Search + priority
     Page<Job> findByNameContainingIgnoreCaseAndPriority(
             String name,
             JobPriority priority,
             Pageable pageable
     );
 
-    // =========================================================
-    // Search + Type
-    // =========================================================
-
+    // Search + type
     Page<Job> findByNameContainingIgnoreCaseAndType(
             String name,
             JobType type,
             Pageable pageable
     );
 
-    // =========================================================
-    // Search + Schedule Type
-    // =========================================================
-
+    // Search + schedule type
     Page<Job> findByNameContainingIgnoreCaseAndScheduleType(
             String name,
             ScheduleType scheduleType,
             Pageable pageable
     );
 
-    // =========================================================
-    // Search by Job Tag
-    // =========================================================
-
+    // Search by job tag
     Page<Job> findByTagsContainingIgnoreCase(
             String tag,
             Pageable pageable
     );
 
-    // =========================================================
-    // Dynamic Combined Filtering
-    //
+    // Dynamic combined filtering:
     // Search + Tag + Status + Priority + Type + Schedule Type
-    //
-    // Search and tag are converted to empty strings when null.
-    // This avoids PostgreSQL's "lower(bytea)" error caused by
-    // untyped NULL parameters.
-    // =========================================================
-
     @Query("""
             SELECT j
             FROM Job j
@@ -238,44 +221,42 @@ public interface JobRepository extends JpaRepository<Job, Long> {
 
                 AND
 
-                LOWER(
-                    CONCAT(
-                        ',',
-                        COALESCE(j.tags, ''),
-                        ','
-                    )
-                ) LIKE
-                CONCAT(
-                    '%,',
+                (
+                    COALESCE(:tag, '') = ''
+                    OR
                     LOWER(
-                        COALESCE(:tag, '')
-                    ),
-                    ',%'
+                        CONCAT(
+                            ',',
+                            COALESCE(j.tags, ''),
+                            ','
+                        )
+                    ) LIKE
+                    CONCAT(
+                        '%,',
+                        LOWER(COALESCE(:tag, '')),
+                        ',%'
+                    )
                 )
 
                 AND
-
                 (
                     :status IS NULL
                     OR j.status = :status
                 )
 
                 AND
-
                 (
                     :priority IS NULL
                     OR j.priority = :priority
                 )
 
                 AND
-
                 (
                     :type IS NULL
                     OR j.type = :type
                 )
 
                 AND
-
                 (
                     :scheduleType IS NULL
                     OR j.scheduleType = :scheduleType

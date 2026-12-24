@@ -1,3 +1,4 @@
+
 package com.divyansh.chronix.entity;
 
 import jakarta.persistence.*;
@@ -31,6 +32,16 @@ public class JobExecution {
 
     @Column(columnDefinition = "TEXT")
     private String errorMessage;
+
+    // Distributed lock ownership metadata
+    @Column(name = "slot_number")
+    private Integer slotNumber;
+
+    @Column(name = "lock_owner")
+    private String lockOwner;
+
+    @Column(name = "fencing_token")
+    private Long fencingToken;
 
     public JobExecution() {
     }
@@ -97,5 +108,29 @@ public class JobExecution {
 
     public void setErrorMessage(String errorMessage) {
         this.errorMessage = errorMessage;
+    }
+
+    public Integer getSlotNumber() {
+        return slotNumber;
+    }
+
+    public void setSlotNumber(Integer slotNumber) {
+        this.slotNumber = slotNumber;
+    }
+
+    public String getLockOwner() {
+        return lockOwner;
+    }
+
+    public void setLockOwner(String lockOwner) {
+        this.lockOwner = lockOwner;
+    }
+
+    public Long getFencingToken() {
+        return fencingToken;
+    }
+
+    public void setFencingToken(Long fencingToken) {
+        this.fencingToken = fencingToken;
     }
 }

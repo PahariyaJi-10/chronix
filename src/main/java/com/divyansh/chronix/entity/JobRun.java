@@ -150,7 +150,26 @@ public class JobRun {
     public String getErrorMessage() {
         return errorMessage;
     }
+    public String getDispatchOwner() {
+    return dispatchOwner;
+}
 
+public void setDispatchOwner(String dispatchOwner) {
+    this.dispatchOwner = dispatchOwner;
+}
+
+public LocalDateTime getDispatchUntil() {
+    return dispatchUntil;
+}
+
+public void setDispatchUntil(LocalDateTime dispatchUntil) {
+    this.dispatchUntil = dispatchUntil;
+}
+@Column(name = "dispatch_owner")
+private String dispatchOwner;
+
+@Column(name = "dispatch_until")
+private LocalDateTime dispatchUntil;
     public void setErrorMessage(String errorMessage) {
         this.errorMessage = errorMessage;
     }
