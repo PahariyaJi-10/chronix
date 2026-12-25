@@ -102,4 +102,33 @@ public interface JobRunRepository extends JpaRepository<JobRun, Long> {
             @Param("scheduledFor") LocalDateTime scheduledFor,
             @Param("now") LocalDateTime now
     );
-}
+
+long countByStatus(JobRunStatus status);
+
+@Query("SELECT COALESCE(SUM(r.attemptCount), 0) FROM JobRun r")
+Long getTotalAttempts();
+
+@Query("SELECT COALESCE(SUM(r.attemptCount - 1), 0) FROM JobRun r")
+Long getAdditionalAttempts();
+
+@Query(value = """
+        SELECT COALESCE(
+            AVG(EXTRACT(EPOCH FROM (finished_at - started_at))),
+            0
+        )
+        FROM job_runs
+        WHERE started_at IS NOT NULL
+        AND finished_at IS NOT NULL
+        """, nativeQuery = true)
+Double getAverageExecutionDuration();
+
+@Query(value = """
+        SELECT COALESCE(
+            MAX(EXTRACT(EPOCH FROM (finished_at - started_at))),
+            0
+        )
+        FROM job_runs
+        WHERE started_at IS NOT NULL
+        AND finished_at IS NOT NULL
+        """, nativeQuery = true)
+Double getMaximumExecutionDuration();}
