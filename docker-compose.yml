@@ -1,6 +1,5 @@
 
 services:
-
   chronix-1:
     build: .
     container_name: chronix-app-1
@@ -30,3 +29,29 @@ services:
       SPRING_JPA_HIBERNATE_DDL_AUTO: update
       TZ: Asia/Kolkata
       JAVA_TOOL_OPTIONS: "-Duser.timezone=Asia/Kolkata"
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: chronix-prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: chronix-grafana
+    ports:
+      - "3000:3000"
+    volumes:
+      - grafana_data:/var/lib/grafana
+    restart: unless-stopped
+
+volumes:
+  prometheus_data:
+  grafana_data:
