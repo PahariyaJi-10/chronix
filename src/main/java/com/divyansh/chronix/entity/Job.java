@@ -38,22 +38,22 @@ public class Job {
     @Column(columnDefinition = "TEXT")
     private String payload;
 
-    // Job dependency
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "depends_on_job_id")
     private Job dependsOn;
 
-    // Job tags
     @Column(columnDefinition = "TEXT")
     private String tags;
 
-    // Job rate limiting
     private Integer rateLimit;
 
     private Integer rateLimitWindowSeconds;
 
-    // Job concurrency control
     private Integer maxConcurrentExecutions;
+
+    // Soft deletion timestamp. Null means the job is active.
+    @Column(name = "deleted_at")
+    private LocalDateTime deletedAt;
 
     public Job() {
     }
@@ -170,8 +170,6 @@ public class Job {
         this.tags = tags;
     }
 
-    // Rate limiting getters and setters
-
     public Integer getRateLimit() {
         return rateLimit;
     }
@@ -188,13 +186,19 @@ public class Job {
         this.rateLimitWindowSeconds = rateLimitWindowSeconds;
     }
 
-    // Concurrency control getters and setters
-
     public Integer getMaxConcurrentExecutions() {
         return maxConcurrentExecutions;
     }
 
     public void setMaxConcurrentExecutions(Integer maxConcurrentExecutions) {
         this.maxConcurrentExecutions = maxConcurrentExecutions;
+    }
+
+    public LocalDateTime getDeletedAt() {
+        return deletedAt;
+    }
+
+    public void setDeletedAt(LocalDateTime deletedAt) {
+        this.deletedAt = deletedAt;
     }
 }

@@ -5,14 +5,18 @@ import com.divyansh.chronix.dto.JobResponse;
 import com.divyansh.chronix.entity.Job;
 import com.divyansh.chronix.entity.JobAuditAction;
 import com.divyansh.chronix.entity.JobPriority;
+import com.divyansh.chronix.entity.JobRunStatus;
 import com.divyansh.chronix.entity.JobStatus;
 import com.divyansh.chronix.entity.JobType;
 import com.divyansh.chronix.entity.ScheduleType;
 import com.divyansh.chronix.exception.JobNotFoundException;
+import com.divyansh.chronix.repository.JobExecutionRepository;
 import com.divyansh.chronix.repository.JobRepository;
+import com.divyansh.chronix.repository.JobRunRepository;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.HashSet;
@@ -23,16 +27,21 @@ public class JobService {
 
     private final JobRepository jobRepository;
     private final JobAuditLogService jobAuditLogService;
+    private final JobRunRepository jobRunRepository;
+    private final JobExecutionRepository jobExecutionRepository;
 
     public JobService(
             JobRepository jobRepository,
-            JobAuditLogService jobAuditLogService) {
-
+            JobAuditLogService jobAuditLogService,
+            JobRunRepository jobRunRepository,
+            JobExecutionRepository jobExecutionRepository
+    ) {
         this.jobRepository = jobRepository;
         this.jobAuditLogService = jobAuditLogService;
+        this.jobRunRepository = jobRunRepository;
+        this.jobExecutionRepository = jobExecutionRepository;
     }
 
-    // Create a new job
     public JobResponse createJob(CreateJobRequest request) {
 
         validateSchedule(
@@ -47,29 +56,20 @@ public class JobService {
         job.setPriority(request.getPriority());
         job.setScheduledAt(request.getScheduledAt());
         job.setPayload(request.getPayload());
-
         job.setScheduleType(request.getScheduleType());
         job.setCronExpression(request.getCronExpression());
-
-        // Set job tags
         job.setTags(request.getTags());
-
-        // Set rate limiting
         job.setRateLimit(request.getRateLimit());
         job.setRateLimitWindowSeconds(
                 request.getRateLimitWindowSeconds()
         );
-
-        // Set concurrency control
         job.setMaxConcurrentExecutions(
                 request.getMaxConcurrentExecutions()
         );
 
-        // Set dependency
         if (request.getDependsOnJobId() != null) {
 
-            Job dependencyJob =
-                    findJob(request.getDependsOnJobId());
+            Job dependencyJob = findJob(request.getDependsOnJobId());
 
             if (createsCircularDependency(job, dependencyJob)) {
                 throw new RuntimeException(
@@ -80,11 +80,12 @@ public class JobService {
             job.setDependsOn(dependencyJob);
         }
 
+        LocalDateTime now = LocalDateTime.now();
+
         job.setStatus(JobStatus.PENDING);
         job.setRetryCount(0);
-
-        job.setCreatedAt(LocalDateTime.now());
-        job.setUpdatedAt(LocalDateTime.now());
+        job.setCreatedAt(now);
+        job.setUpdatedAt(now);
 
         Job savedJob = jobRepository.save(job);
 
@@ -97,7 +98,6 @@ public class JobService {
         return toResponse(savedJob);
     }
 
-    // Get all jobs with dynamic filtering
     public Page<JobResponse> getAllJobs(
             String search,
             String tag,
@@ -105,7 +105,8 @@ public class JobService {
             JobPriority priority,
             JobType type,
             ScheduleType scheduleType,
-            Pageable pageable) {
+            Pageable pageable
+    ) {
 
         String searchTerm =
                 search != null && !search.isBlank()
@@ -130,15 +131,14 @@ public class JobService {
         return jobs.map(this::toResponse);
     }
 
-    // Get job by ID
     public JobResponse getJobById(Long id) {
         return toResponse(findJob(id));
     }
 
-    // Update job
     public JobResponse updateJob(
             Long id,
-            CreateJobRequest request) {
+            CreateJobRequest request
+    ) {
 
         Job job = findJob(id);
 
@@ -152,25 +152,17 @@ public class JobService {
         job.setPriority(request.getPriority());
         job.setScheduledAt(request.getScheduledAt());
         job.setPayload(request.getPayload());
-
         job.setScheduleType(request.getScheduleType());
         job.setCronExpression(request.getCronExpression());
-
-        // Update job tags
         job.setTags(request.getTags());
-
-        // Update rate limiting
         job.setRateLimit(request.getRateLimit());
         job.setRateLimitWindowSeconds(
                 request.getRateLimitWindowSeconds()
         );
-
-        // Update concurrency control
         job.setMaxConcurrentExecutions(
                 request.getMaxConcurrentExecutions()
         );
 
-        // Update dependency
         if (request.getDependsOnJobId() != null) {
 
             if (request.getDependsOnJobId().equals(id)) {
@@ -179,8 +171,7 @@ public class JobService {
                 );
             }
 
-            Job dependencyJob =
-                    findJob(request.getDependsOnJobId());
+            Job dependencyJob = findJob(request.getDependsOnJobId());
 
             if (createsCircularDependency(job, dependencyJob)) {
                 throw new RuntimeException(
@@ -207,7 +198,6 @@ public class JobService {
         return toResponse(updatedJob);
     }
 
-    // Cancel job
     public JobResponse cancelJob(Long id) {
 
         Job job = findJob(id);
@@ -232,7 +222,6 @@ public class JobService {
         return toResponse(cancelledJob);
     }
 
-    // Pause job
     public JobResponse pauseJob(Long id) {
 
         Job job = findJob(id);
@@ -257,7 +246,6 @@ public class JobService {
         return toResponse(pausedJob);
     }
 
-    // Resume job
     public JobResponse resumeJob(Long id) {
 
         Job job = findJob(id);
@@ -282,7 +270,6 @@ public class JobService {
         return toResponse(resumedJob);
     }
 
-    // Retry failed job
     public JobResponse retryJob(Long id) {
 
         Job job = findJob(id);
@@ -308,27 +295,73 @@ public class JobService {
         return toResponse(retriedJob);
     }
 
-    // Delete job
+    /**
+     * Soft-delete a job while preserving its execution history,
+     * audit records, JobRuns, and DLQ records.
+     *
+     * The Job row is locked before checking active executions.
+     * Execution start uses the same lock order.
+     */
+    @Transactional
     public void deleteJob(Long id) {
-        Job job = findJob(id);
-        jobRepository.delete(job);
+
+        Job job = jobRepository.findByIdForUpdate(id)
+                .orElseThrow(() ->
+                        new JobNotFoundException(
+                                "Job not found with id: " + id
+                        )
+                );
+
+        if (job.getDeletedAt() != null) {
+            throw new JobNotFoundException(
+                    "Job not found with id: " + id
+            );
+        }
+
+        long runningRuns =
+                jobRunRepository.countByJobIdAndStatus(
+                        id,
+                        JobRunStatus.RUNNING
+                );
+
+        long runningExecutions =
+                jobExecutionRepository.countByJobIdAndStatus(
+                        id,
+                        JobStatus.RUNNING
+                );
+
+        if (runningRuns > 0 || runningExecutions > 0) {
+            throw new IllegalStateException(
+                    "Cannot delete a job while it has active executions"
+            );
+        }
+
+        LocalDateTime now = LocalDateTime.now();
+
+        job.setDeletedAt(now);
+        job.setUpdatedAt(now);
+
+        jobRepository.save(job);
+
+        jobAuditLogService.log(
+                job,
+                JobAuditAction.JOB_DELETED,
+                "Job soft-deleted. Historical execution data was preserved."
+        );
     }
 
-    // Validate scheduling configuration
     private void validateSchedule(
             ScheduleType scheduleType,
-            String cronExpression) {
+            String cronExpression
+    ) {
 
         if (scheduleType == null) {
-            throw new RuntimeException(
-                    "Schedule type is required"
-            );
+            throw new RuntimeException("Schedule type is required");
         }
 
         if (scheduleType == ScheduleType.CRON) {
 
-            if (cronExpression == null
-                    || cronExpression.isBlank()) {
+            if (cronExpression == null || cronExpression.isBlank()) {
                 throw new RuntimeException(
                         "Cron expression is required for CRON schedule"
                 );
@@ -354,10 +387,10 @@ public class JobService {
         }
     }
 
-    // Check for circular job dependencies
     private boolean createsCircularDependency(
             Job currentJob,
-            Job dependencyJob) {
+            Job dependencyJob
+    ) {
 
         Set<Long> visitedJobs = new HashSet<>();
         Job current = dependencyJob;
@@ -383,18 +416,24 @@ public class JobService {
         return false;
     }
 
-    // Find job or throw exception
     private Job findJob(Long id) {
 
-        return jobRepository.findById(id)
+        Job job = jobRepository.findById(id)
                 .orElseThrow(() ->
                         new JobNotFoundException(
                                 "Job not found with id: " + id
                         )
                 );
+
+        if (job.getDeletedAt() != null) {
+            throw new JobNotFoundException(
+                    "Job not found with id: " + id
+            );
+        }
+
+        return job;
     }
 
-    // Convert Job entity to JobResponse
     private JobResponse toResponse(Job job) {
 
         return new JobResponse(
@@ -413,5 +452,5 @@ public class JobService {
                 job.getRateLimitWindowSeconds(),
                 job.getMaxConcurrentExecutions()
         );
-}}
-
+    }
+}

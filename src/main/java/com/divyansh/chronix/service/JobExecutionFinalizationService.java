@@ -1,4 +1,3 @@
-
 package com.divyansh.chronix.service;
 
 import com.divyansh.chronix.entity.DeadLetterJob;
@@ -59,22 +58,44 @@ public class JobExecutionFinalizationService {
             Long fencingToken
     ) {
 
-        if (job == null || jobRun == null || execution == null) {
+        if (job == null || jobRun == null || execution == null
+                || job.getId() == null || jobRun.getId() == null) {
             return false;
         }
 
-        if (!ownsValidLock(job, slotNumber, lockOwner, fencingToken)) {
+        /*
+         * Lock order is intentional:
+         * 1. Parent Job row.
+         * 2. Distributed lock row.
+         * 3. JobRun row.
+         *
+         * Job deletion uses the same parent-first lock order.
+         */
+        Job currentJob = jobRepository
+                .findByIdForUpdate(job.getId())
+                .orElse(null);
+
+        if (currentJob == null || currentJob.getDeletedAt() != null) {
             return false;
         }
 
-        // Always reload the run under a database row lock.
+        if (!ownsValidLock(
+                currentJob,
+                slotNumber,
+                lockOwner,
+                fencingToken
+        )) {
+            return false;
+        }
+
         JobRun currentRun = jobRunRepository
                 .findByIdForUpdate(jobRun.getId())
                 .orElse(null);
 
         if (currentRun == null
                 || currentRun.getStatus() != JobRunStatus.PENDING
-                || !currentRun.getJob().getId().equals(job.getId())) {
+                || currentRun.getJob() == null
+                || !currentRun.getJob().getId().equals(currentJob.getId())) {
             return false;
         }
 
@@ -91,21 +112,21 @@ public class JobExecutionFinalizationService {
         currentRun.setDispatchOwner(null);
         currentRun.setDispatchUntil(null);
 
-        execution.setJob(job);
+        execution.setJob(currentJob);
         execution.setJobRun(currentRun);
         execution.setSlotNumber(slotNumber);
         execution.setLockOwner(lockOwner);
         execution.setFencingToken(fencingToken);
 
-        job.setStatus(JobStatus.RUNNING);
-        job.setUpdatedAt(now);
+        currentJob.setStatus(JobStatus.RUNNING);
+        currentJob.setUpdatedAt(now);
 
         jobRunRepository.save(currentRun);
         jobExecutionRepository.save(execution);
-        jobRepository.save(job);
+        jobRepository.save(currentJob);
 
         jobAuditLogService.log(
-                job,
+                currentJob,
                 JobAuditAction.JOB_STARTED,
                 "Job run " + currentRun.getId()
                         + " started. Attempt: "
@@ -131,17 +152,21 @@ public class JobExecutionFinalizationService {
             return false;
         }
 
+        /*
+         * Do not reject a deleted parent here.
+         * A run that was already started must be allowed to finalize.
+         */
         if (!ownsValidLock(job, slotNumber, lockOwner, fencingToken)) {
             return false;
         }
 
-        // Reload and lock the current database state.
         JobRun currentRun = jobRunRepository
                 .findByIdForUpdate(jobRun.getId())
                 .orElse(null);
 
         if (currentRun == null
                 || currentRun.getStatus() != JobRunStatus.RUNNING
+                || currentRun.getJob() == null
                 || !currentRun.getJob().getId().equals(job.getId())) {
             return false;
         }
@@ -166,7 +191,6 @@ public class JobExecutionFinalizationService {
 
         } else {
 
-            // Count every finalized failed attempt on the Job.
             int currentRetryCount = job.getRetryCount() == null
                     ? 0
                     : job.getRetryCount();
@@ -286,10 +310,29 @@ public class JobExecutionFinalizationService {
             Long fencingToken
     ) {
 
-        if (!ownsValidLock(job, slotNumber, lockOwner, fencingToken)) {
+        if (job == null || execution == null || job.getId() == null) {
             return false;
         }
 
+        // Apply the same deletion guard to the legacy execution path.
+        Job currentJob = jobRepository
+                .findByIdForUpdate(job.getId())
+                .orElse(null);
+
+        if (currentJob == null || currentJob.getDeletedAt() != null) {
+            return false;
+        }
+
+        if (!ownsValidLock(
+                currentJob,
+                slotNumber,
+                lockOwner,
+                fencingToken
+        )) {
+            return false;
+        }
+
+        execution.setJob(currentJob);
         execution.setSlotNumber(slotNumber);
         execution.setLockOwner(lockOwner);
         execution.setFencingToken(fencingToken);
@@ -297,7 +340,7 @@ public class JobExecutionFinalizationService {
         jobExecutionRepository.save(execution);
 
         jobAuditLogService.log(
-                job,
+                currentJob,
                 JobAuditAction.JOB_STARTED,
                 "Legacy job execution started. Attempt: "
                         + execution.getAttemptNumber()
@@ -315,6 +358,11 @@ public class JobExecutionFinalizationService {
             Long fencingToken
     ) {
 
+        if (job == null || execution == null) {
+            return false;
+        }
+
+        // Existing executions may finish even if the parent is deleted.
         if (!ownsValidLock(job, slotNumber, lockOwner, fencingToken)) {
             return false;
         }

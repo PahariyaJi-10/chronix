@@ -1,4 +1,3 @@
-
 package com.divyansh.chronix.repository;
 
 import com.divyansh.chronix.entity.Job;
@@ -6,6 +5,7 @@ import com.divyansh.chronix.entity.JobPriority;
 import com.divyansh.chronix.entity.JobStatus;
 import com.divyansh.chronix.entity.JobType;
 import com.divyansh.chronix.entity.ScheduleType;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -14,24 +14,27 @@ import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
-import jakarta.persistence.LockModeType;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Optional;
 
 public interface JobRepository extends JpaRepository<Job, Long> {
 
-    // Find jobs by status and scheduled time
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT j FROM Job j WHERE j.id = :id")
+    Optional<Job> findByIdForUpdate(@Param("id") Long id);
+
     List<Job> findByStatusAndScheduledAtLessThanEqual(
             JobStatus status,
             LocalDateTime scheduledAt
     );
 
-    // Find due jobs with priority-based ordering and row locking
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("""
             SELECT j
             FROM Job j
-            WHERE j.status = :status
+            WHERE j.deletedAt IS NULL
+            AND j.status = :status
             AND j.scheduledAt <= :scheduledAt
             ORDER BY
                 CASE j.priority
@@ -51,7 +54,8 @@ public interface JobRepository extends JpaRepository<Job, Long> {
     @Query("""
             SELECT j
             FROM Job j
-            WHERE j.status IN :statuses
+            WHERE j.deletedAt IS NULL
+            AND j.status IN :statuses
             AND j.scheduledAt <= :scheduledAt
             ORDER BY
                 CASE j.priority
@@ -67,13 +71,13 @@ public interface JobRepository extends JpaRepository<Job, Long> {
             @Param("scheduledAt") LocalDateTime scheduledAt
     );
 
-    // Claim a job for execution
     @Modifying
     @Query("""
             UPDATE Job j
             SET j.status = :running,
                 j.updatedAt = :updatedAt
             WHERE j.id = :id
+            AND j.deletedAt IS NULL
             AND j.status = :pending
             """)
     int claimJob(
@@ -83,10 +87,12 @@ public interface JobRepository extends JpaRepository<Job, Long> {
             @Param("updatedAt") LocalDateTime updatedAt
     );
 
-    // Count jobs by status
     long countByStatus(JobStatus status);
 
-    // Basic filters
+    long countByDeletedAtIsNull();
+
+    long countByDeletedAtIsNullAndStatus(JobStatus status);
+
     List<Job> findByStatus(JobStatus status);
 
     List<Job> findByPriority(JobPriority priority);
@@ -95,7 +101,6 @@ public interface JobRepository extends JpaRepository<Job, Long> {
 
     List<Job> findByScheduleType(ScheduleType scheduleType);
 
-    // Combined filters
     List<Job> findByStatusAndPriority(
             JobStatus status,
             JobPriority priority
@@ -116,30 +121,19 @@ public interface JobRepository extends JpaRepository<Job, Long> {
             JobType type
     );
 
-    // Pagination
     Page<Job> findAll(Pageable pageable);
 
-    Page<Job> findByStatus(
-            JobStatus status,
-            Pageable pageable
-    );
+    Page<Job> findByStatus(JobStatus status, Pageable pageable);
 
-    Page<Job> findByPriority(
-            JobPriority priority,
-            Pageable pageable
-    );
+    Page<Job> findByPriority(JobPriority priority, Pageable pageable);
 
-    Page<Job> findByType(
-            JobType type,
-            Pageable pageable
-    );
+    Page<Job> findByType(JobType type, Pageable pageable);
 
     Page<Job> findByScheduleType(
             ScheduleType scheduleType,
             Pageable pageable
     );
 
-    // Pagination + combined filters
     Page<Job> findByStatusAndPriority(
             JobStatus status,
             JobPriority priority,
@@ -164,103 +158,66 @@ public interface JobRepository extends JpaRepository<Job, Long> {
             Pageable pageable
     );
 
-    // Search by job name
     Page<Job> findByNameContainingIgnoreCase(
             String name,
             Pageable pageable
     );
 
-    // Search + status
     Page<Job> findByNameContainingIgnoreCaseAndStatus(
             String name,
             JobStatus status,
             Pageable pageable
     );
 
-    // Search + priority
     Page<Job> findByNameContainingIgnoreCaseAndPriority(
             String name,
             JobPriority priority,
             Pageable pageable
     );
 
-    // Search + type
     Page<Job> findByNameContainingIgnoreCaseAndType(
             String name,
             JobType type,
             Pageable pageable
     );
 
-    // Search + schedule type
     Page<Job> findByNameContainingIgnoreCaseAndScheduleType(
             String name,
             ScheduleType scheduleType,
             Pageable pageable
     );
 
-    // Search by job tag
     Page<Job> findByTagsContainingIgnoreCase(
             String tag,
             Pageable pageable
     );
 
-    // Dynamic combined filtering:
-    // Search + Tag + Status + Priority + Type + Schedule Type
     @Query("""
             SELECT j
             FROM Job j
-            WHERE
-                LOWER(j.name) LIKE
-                LOWER(
-                    CONCAT(
-                        '%',
-                        COALESCE(:search, ''),
-                        '%'
-                    )
-                )
+            WHERE j.deletedAt IS NULL
 
-                AND
+            AND LOWER(j.name) LIKE
+                LOWER(CONCAT('%', COALESCE(:search, ''), '%'))
 
-                (
-                    COALESCE(:tag, '') = ''
-                    OR
-                    LOWER(
-                        CONCAT(
-                            ',',
-                            COALESCE(j.tags, ''),
-                            ','
-                        )
-                    ) LIKE
-                    CONCAT(
-                        '%,',
-                        LOWER(COALESCE(:tag, '')),
-                        ',%'
-                    )
+            AND (
+                COALESCE(:tag, '') = ''
+                OR LOWER(
+                    CONCAT(',', COALESCE(j.tags, ''), ',')
+                ) LIKE CONCAT(
+                    '%,',
+                    LOWER(COALESCE(:tag, '')),
+                    ',%'
                 )
+            )
 
-                AND
-                (
-                    :status IS NULL
-                    OR j.status = :status
-                )
+            AND (:status IS NULL OR j.status = :status)
 
-                AND
-                (
-                    :priority IS NULL
-                    OR j.priority = :priority
-                )
+            AND (:priority IS NULL OR j.priority = :priority)
 
-                AND
-                (
-                    :type IS NULL
-                    OR j.type = :type
-                )
+            AND (:type IS NULL OR j.type = :type)
 
-                AND
-                (
-                    :scheduleType IS NULL
-                    OR j.scheduleType = :scheduleType
-                )
+            AND (:scheduleType IS NULL OR j.scheduleType = :scheduleType)
             """)
     Page<Job> findJobsWithFilters(
             @Param("search") String search,

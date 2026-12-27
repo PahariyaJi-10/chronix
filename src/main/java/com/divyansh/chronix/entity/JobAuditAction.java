@@ -12,5 +12,6 @@ public enum JobAuditAction {
     JOB_COMPLETED,
     JOB_FAILED,
     JOB_MOVED_TO_DLQ,
-    JOB_REPROCESSED
+    JOB_REPROCESSED,
+    JOB_DELETED
 }

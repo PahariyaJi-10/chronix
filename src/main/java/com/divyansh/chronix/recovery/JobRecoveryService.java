@@ -8,7 +8,6 @@ import com.divyansh.chronix.repository.DeadLetterJobRepository;
 import com.divyansh.chronix.repository.JobExecutionRepository;
 import com.divyansh.chronix.repository.JobRepository;
 import com.divyansh.chronix.service.JobAuditLogService;
-
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -38,8 +37,8 @@ public class JobRecoveryService {
             JobRepository jobRepository,
             JobExecutionRepository jobExecutionRepository,
             DeadLetterJobRepository deadLetterJobRepository,
-            JobAuditLogService jobAuditLogService) {
-
+            JobAuditLogService jobAuditLogService
+    ) {
         this.jdbcTemplate = jdbcTemplate;
         this.jobRepository = jobRepository;
         this.jobExecutionRepository = jobExecutionRepository;
@@ -54,17 +53,6 @@ public class JobRecoveryService {
         long recoveryThresholdSeconds =
                 lockDurationSeconds + RECOVERY_GRACE_SECONDS;
 
-        /*
-         * Atomically recover abandoned jobs.
-         *
-         * A job is eligible only when:
-         * 1. Its status is RUNNING.
-         * 2. Its last update is older than the recovery threshold.
-         * 3. It has no currently active distributed lock.
-         *
-         * PostgreSQL UPDATE ... RETURNING ensures that only one
-         * Chronix instance can claim a particular recovery.
-         */
         String sql = """
                 UPDATE jobs j
                 SET
@@ -76,6 +64,7 @@ public class JobRecoveryService {
                     END,
                     updated_at = CURRENT_TIMESTAMP
                 WHERE j.status = 'RUNNING'
+                  AND j.deleted_at IS NULL
                   AND j.updated_at <=
                       CURRENT_TIMESTAMP - (? * INTERVAL '1 second')
                   AND NOT EXISTS (
@@ -109,7 +98,6 @@ public class JobRecoveryService {
                     "Job execution abandoned because its worker stopped "
                             + "renewing the distributed lock.";
 
-            // Close any unfinished execution records.
             jdbcTemplate.update(
                     """
                     UPDATE job_executions
@@ -134,9 +122,9 @@ public class JobRecoveryService {
 
             if (recovered.status() == JobStatus.FAILED) {
 
-                // Final failed attempt: move the job to the DLQ.
                 if (!deadLetterJobRepository.existsByJobId(
-                        recovered.jobId())) {
+                        recovered.jobId()
+                )) {
 
                     DeadLetterJob deadLetterJob =
                             new DeadLetterJob();

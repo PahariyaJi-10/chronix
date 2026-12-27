@@ -22,8 +22,8 @@ public class DeadLetterJobService {
 
     public DeadLetterJobService(
             DeadLetterJobRepository deadLetterJobRepository,
-            JobRepository jobRepository) {
-
+            JobRepository jobRepository
+    ) {
         this.deadLetterJobRepository = deadLetterJobRepository;
         this.jobRepository = jobRepository;
     }
@@ -46,22 +46,26 @@ public class DeadLetterJobService {
                                 new JobNotFoundException(
                                         "Dead-letter job not found with id: "
                                                 + deadLetterJobId
-                                ));
+                                )
+                        );
 
         Job job = deadLetterJob.getJob();
 
-        // Create response before deleting the DLQ record
+        if (job == null || job.getDeletedAt() != null) {
+            throw new JobNotFoundException(
+                    "Cannot reprocess a deleted or missing job"
+            );
+        }
+
         DeadLetterJobResponse response =
                 toResponse(deadLetterJob);
 
-        // Reset job for a fresh retry cycle
         job.setStatus(JobStatus.PENDING);
         job.setRetryCount(0);
         job.setUpdatedAt(LocalDateTime.now());
 
         jobRepository.save(job);
 
-        // Remove the job from the Dead-Letter Queue
         deadLetterJobRepository.delete(deadLetterJob);
 
         System.out.println(
@@ -73,7 +77,8 @@ public class DeadLetterJobService {
     }
 
     private DeadLetterJobResponse toResponse(
-            DeadLetterJob deadLetterJob) {
+            DeadLetterJob deadLetterJob
+    ) {
 
         return new DeadLetterJobResponse(
                 deadLetterJob.getId(),

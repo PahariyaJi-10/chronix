@@ -1,4 +1,3 @@
-
 package com.divyansh.chronix.repository;
 
 import com.divyansh.chronix.entity.JobRun;
@@ -32,21 +31,16 @@ public interface JobRunRepository extends JpaRepository<JobRun, Long> {
             JobRunStatus status
     );
 
-    // Fetch a JobRun with a database-level write lock.
-    // Prevents multiple workers from starting or finalizing
-    // the same JobRun using stale entity states.
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT r FROM JobRun r WHERE r.id = :id")
-    Optional<JobRun> findByIdForUpdate(
-            @Param("id") Long id
-    );
+    Optional<JobRun> findByIdForUpdate(@Param("id") Long id);
 
-    // Find pending runs that are ready for dispatch.
     @Query("""
             SELECT r
             FROM JobRun r
             WHERE r.status = :status
             AND r.scheduledFor <= :now
+            AND r.job.deletedAt IS NULL
             AND (
                 r.dispatchUntil IS NULL
                 OR r.dispatchUntil <= :now
@@ -59,7 +53,6 @@ public interface JobRunRepository extends JpaRepository<JobRun, Long> {
             Pageable pageable
     );
 
-    // Atomically claim a JobRun for dispatch.
     @Modifying
     @Transactional
     @Query("""
@@ -70,6 +63,7 @@ public interface JobRunRepository extends JpaRepository<JobRun, Long> {
             WHERE r.id = :id
             AND r.status = :status
             AND r.scheduledFor <= :now
+            AND r.job.deletedAt IS NULL
             AND (
                 r.dispatchUntil IS NULL
                 OR r.dispatchUntil <= :now
@@ -83,8 +77,6 @@ public interface JobRunRepository extends JpaRepository<JobRun, Long> {
             @Param("leaseUntil") LocalDateTime leaseUntil
     );
 
-    // Atomically defer a run only while it is still PENDING.
-    // Prevents a competing worker from changing a RUNNING run.
     @Modifying
     @Transactional
     @Query("""
@@ -103,32 +95,33 @@ public interface JobRunRepository extends JpaRepository<JobRun, Long> {
             @Param("now") LocalDateTime now
     );
 
-long countByStatus(JobRunStatus status);
+    long countByStatus(JobRunStatus status);
 
-@Query("SELECT COALESCE(SUM(r.attemptCount), 0) FROM JobRun r")
-Long getTotalAttempts();
+    @Query("SELECT COALESCE(SUM(r.attemptCount), 0) FROM JobRun r")
+    Long getTotalAttempts();
 
-@Query("SELECT COALESCE(SUM(r.attemptCount - 1), 0) FROM JobRun r")
-Long getAdditionalAttempts();
+    @Query("SELECT COALESCE(SUM(r.attemptCount - 1), 0) FROM JobRun r")
+    Long getAdditionalAttempts();
 
-@Query(value = """
-        SELECT COALESCE(
-            AVG(EXTRACT(EPOCH FROM (finished_at - started_at))),
-            0
-        )
-        FROM job_runs
-        WHERE started_at IS NOT NULL
-        AND finished_at IS NOT NULL
-        """, nativeQuery = true)
-Double getAverageExecutionDuration();
+    @Query(value = """
+            SELECT COALESCE(
+                AVG(EXTRACT(EPOCH FROM (finished_at - started_at))),
+                0
+            )
+            FROM job_runs
+            WHERE started_at IS NOT NULL
+            AND finished_at IS NOT NULL
+            """, nativeQuery = true)
+    Double getAverageExecutionDuration();
 
-@Query(value = """
-        SELECT COALESCE(
-            MAX(EXTRACT(EPOCH FROM (finished_at - started_at))),
-            0
-        )
-        FROM job_runs
-        WHERE started_at IS NOT NULL
-        AND finished_at IS NOT NULL
-        """, nativeQuery = true)
-Double getMaximumExecutionDuration();}
+    @Query(value = """
+            SELECT COALESCE(
+                MAX(EXTRACT(EPOCH FROM (finished_at - started_at))),
+                0
+            )
+            FROM job_runs
+            WHERE started_at IS NOT NULL
+            AND finished_at IS NOT NULL
+            """, nativeQuery = true)
+    Double getMaximumExecutionDuration();
+}

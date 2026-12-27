@@ -1,4 +1,3 @@
-
 package com.divyansh.chronix.scheduler;
 
 import com.divyansh.chronix.entity.Job;
@@ -37,8 +36,8 @@ public class JobScheduler {
     public JobScheduler(
             JobRepository jobRepository,
             JobRunRepository jobRunRepository,
-            JobExecutor jobExecutor) {
-
+            JobExecutor jobExecutor
+    ) {
         this.jobRepository = jobRepository;
         this.jobRunRepository = jobRunRepository;
         this.jobExecutor = jobExecutor;
@@ -65,11 +64,17 @@ public class JobScheduler {
 
     private void processDueJob(Job job, LocalDateTime now) {
 
+        // Defensive check in addition to the repository filter.
+        if (job.getDeletedAt() != null) {
+            return;
+        }
+
         if (job.getDependsOn() != null) {
 
             Job dependency = job.getDependsOn();
 
-            if (dependency.getStatus() == JobStatus.FAILED
+            if (dependency.getDeletedAt() != null
+                    || dependency.getStatus() == JobStatus.FAILED
                     || dependency.getStatus() == JobStatus.CANCELLED) {
 
                 job.setStatus(JobStatus.CANCELLED);
@@ -89,8 +94,7 @@ public class JobScheduler {
             }
         }
 
-        LocalDateTime occurrence =
-                job.getScheduledAt();
+        LocalDateTime occurrence = job.getScheduledAt();
 
         int created = 0;
 
@@ -121,7 +125,8 @@ public class JobScheduler {
     private void createScheduledRun(
             Job job,
             LocalDateTime occurrence,
-            LocalDateTime now) {
+            LocalDateTime now
+    ) {
 
         String occurrenceKey = occurrence.toString();
 
@@ -155,15 +160,14 @@ public class JobScheduler {
 
     private LocalDateTime calculateNextOccurrence(
             Job job,
-            LocalDateTime currentOccurrence) {
+            LocalDateTime currentOccurrence
+    ) {
 
         return switch (job.getScheduleType()) {
 
-            case DAILY ->
-                    currentOccurrence.plusDays(1);
+            case DAILY -> currentOccurrence.plusDays(1);
 
-            case HOURLY ->
-                    currentOccurrence.plusHours(1);
+            case HOURLY -> currentOccurrence.plusHours(1);
 
             case CRON -> {
                 if (job.getCronExpression() == null
@@ -219,15 +223,24 @@ public class JobScheduler {
                 continue;
             }
 
-            JobRun run =
-                    jobRunRepository.findById(candidate.getId())
-                            .orElse(null);
+            JobRun run = jobRunRepository
+                    .findById(candidate.getId())
+                    .orElse(null);
 
             if (run == null) {
                 continue;
             }
 
             Job job = run.getJob();
+
+            // A deletion may have happened after the candidate was read.
+            if (job.getDeletedAt() != null) {
+                run.setDispatchOwner(null);
+                run.setDispatchUntil(null);
+                run.setUpdatedAt(now);
+                jobRunRepository.save(run);
+                continue;
+            }
 
             if (job.getStatus() == JobStatus.PAUSED
                     || job.getStatus() == JobStatus.CANCELLED) {

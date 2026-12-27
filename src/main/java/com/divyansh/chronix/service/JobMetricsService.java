@@ -16,25 +16,38 @@ public class JobMetricsService {
 
     public JobMetricsResponse getMetrics() {
 
-        long totalJobs = jobRepository.count();
+        long totalJobs =
+                jobRepository.countByDeletedAtIsNull();
 
         long pendingJobs =
-                jobRepository.countByStatus(JobStatus.PENDING);
+                jobRepository.countByDeletedAtIsNullAndStatus(
+                        JobStatus.PENDING
+                );
 
         long runningJobs =
-                jobRepository.countByStatus(JobStatus.RUNNING);
+                jobRepository.countByDeletedAtIsNullAndStatus(
+                        JobStatus.RUNNING
+                );
 
         long completedJobs =
-                jobRepository.countByStatus(JobStatus.COMPLETED);
+                jobRepository.countByDeletedAtIsNullAndStatus(
+                        JobStatus.COMPLETED
+                );
 
         long failedJobs =
-                jobRepository.countByStatus(JobStatus.FAILED);
+                jobRepository.countByDeletedAtIsNullAndStatus(
+                        JobStatus.FAILED
+                );
 
         long cancelledJobs =
-                jobRepository.countByStatus(JobStatus.CANCELLED);
+                jobRepository.countByDeletedAtIsNullAndStatus(
+                        JobStatus.CANCELLED
+                );
 
         long pausedJobs =
-                jobRepository.countByStatus(JobStatus.PAUSED);
+                jobRepository.countByDeletedAtIsNullAndStatus(
+                        JobStatus.PAUSED
+                );
 
         return new JobMetricsResponse(
                 totalJobs,
