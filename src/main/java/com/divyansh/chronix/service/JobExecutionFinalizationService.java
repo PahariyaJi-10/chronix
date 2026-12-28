@@ -63,14 +63,7 @@ public class JobExecutionFinalizationService {
             return false;
         }
 
-        /*
-         * Lock order is intentional:
-         * 1. Parent Job row.
-         * 2. Distributed lock row.
-         * 3. JobRun row.
-         *
-         * Job deletion uses the same parent-first lock order.
-         */
+        // Lock order: Job -> Distributed Lock -> JobRun.
         Job currentJob = jobRepository
                 .findByIdForUpdate(job.getId())
                 .orElse(null);
@@ -148,15 +141,34 @@ public class JobExecutionFinalizationService {
             Long fencingToken
     ) {
 
-        if (job == null || jobRun == null || execution == null) {
+        if (job == null || jobRun == null || execution == null
+                || job.getId() == null || jobRun.getId() == null) {
             return false;
         }
 
         /*
-         * Do not reject a deleted parent here.
-         * A run that was already started must be allowed to finalize.
+         * Consistent lock order:
+         * 1. Parent Job.
+         * 2. Distributed lock.
+         * 3. JobRun.
+         *
+         * Do not reject deleted jobs here. An execution that was
+         * already started must still be allowed to finish.
          */
-        if (!ownsValidLock(job, slotNumber, lockOwner, fencingToken)) {
+        Job currentJob = jobRepository
+                .findByIdForUpdate(job.getId())
+                .orElse(null);
+
+        if (currentJob == null) {
+            return false;
+        }
+
+        if (!ownsValidLock(
+                currentJob,
+                slotNumber,
+                lockOwner,
+                fencingToken
+        )) {
             return false;
         }
 
@@ -167,15 +179,18 @@ public class JobExecutionFinalizationService {
         if (currentRun == null
                 || currentRun.getStatus() != JobRunStatus.RUNNING
                 || currentRun.getJob() == null
-                || !currentRun.getJob().getId().equals(job.getId())) {
+                || !currentRun.getJob().getId().equals(currentJob.getId())) {
             return false;
         }
 
         LocalDateTime now = LocalDateTime.now();
 
+        execution.setJob(currentJob);
+        execution.setJobRun(currentRun);
         execution.setFinishedAt(now);
+
         currentRun.setUpdatedAt(now);
-        job.setUpdatedAt(now);
+        currentJob.setUpdatedAt(now);
 
         if (execution.getStatus() == JobStatus.COMPLETED) {
 
@@ -183,7 +198,7 @@ public class JobExecutionFinalizationService {
             currentRun.setFinishedAt(now);
 
             jobAuditLogService.log(
-                    job,
+                    currentJob,
                     JobAuditAction.JOB_COMPLETED,
                     "Job run " + currentRun.getId()
                             + " completed successfully."
@@ -191,18 +206,18 @@ public class JobExecutionFinalizationService {
 
         } else {
 
-            int currentRetryCount = job.getRetryCount() == null
+            int currentRetryCount = currentJob.getRetryCount() == null
                     ? 0
-                    : job.getRetryCount();
+                    : currentJob.getRetryCount();
 
-            job.setRetryCount(currentRetryCount + 1);
+            currentJob.setRetryCount(currentRetryCount + 1);
 
             String errorMessage = execution.getErrorMessage();
 
             currentRun.setErrorMessage(errorMessage);
 
             jobAuditLogService.log(
-                    job,
+                    currentJob,
                     JobAuditAction.JOB_FAILED,
                     "Job run " + currentRun.getId()
                             + " failed. Attempt: "
@@ -222,20 +237,20 @@ public class JobExecutionFinalizationService {
                 currentRun.setFinishedAt(now);
 
                 DeadLetterJob deadLetterJob = new DeadLetterJob();
-                deadLetterJob.setJob(job);
+                deadLetterJob.setJob(currentJob);
                 deadLetterJob.setJobRun(currentRun);
-                deadLetterJob.setJobName(job.getName());
+                deadLetterJob.setJobName(currentJob.getName());
                 deadLetterJob.setAttemptCount(
                         currentRun.getAttemptCount()
                 );
                 deadLetterJob.setErrorMessage(errorMessage);
-                deadLetterJob.setPayload(job.getPayload());
+                deadLetterJob.setPayload(currentJob.getPayload());
                 deadLetterJob.setFailedAt(now);
 
                 deadLetterJobRepository.save(deadLetterJob);
 
                 jobAuditLogService.log(
-                        job,
+                        currentJob,
                         JobAuditAction.JOB_MOVED_TO_DLQ,
                         "Job run " + currentRun.getId()
                                 + " moved to Dead-Letter Queue after "
@@ -248,9 +263,9 @@ public class JobExecutionFinalizationService {
         jobRunRepository.save(currentRun);
         jobExecutionRepository.save(execution);
 
-        updateJobAggregateStatus(job);
+        updateJobAggregateStatus(currentJob);
 
-        jobRepository.save(job);
+        jobRepository.save(currentJob);
 
         return true;
     }
@@ -299,7 +314,7 @@ public class JobExecutionFinalizationService {
         }
     }
 
-    // TEMPORARY LEGACY METHODS
+    // LEGACY EXECUTION START
 
     @Transactional
     public boolean startExecution(
@@ -314,7 +329,6 @@ public class JobExecutionFinalizationService {
             return false;
         }
 
-        // Apply the same deletion guard to the legacy execution path.
         Job currentJob = jobRepository
                 .findByIdForUpdate(job.getId())
                 .orElse(null);
@@ -349,83 +363,113 @@ public class JobExecutionFinalizationService {
         return true;
     }
 
-    @Transactional
-    public boolean finishExecution(
-            Job job,
-            JobExecution execution,
-            String lockOwner,
-            Integer slotNumber,
-            Long fencingToken
-    ) {
+    // LEGACY EXECUTION FINALIZATION
 
-        if (job == null || execution == null) {
-            return false;
-        }
 
-        // Existing executions may finish even if the parent is deleted.
-        if (!ownsValidLock(job, slotNumber, lockOwner, fencingToken)) {
-            return false;
-        }
+@Transactional
+public boolean finishExecution(
+        Job job,
+        JobExecution execution,
+        String lockOwner,
+        Integer slotNumber,
+        Long fencingToken
+) {
 
-        LocalDateTime now = LocalDateTime.now();
-
-        execution.setFinishedAt(now);
-        job.setUpdatedAt(now);
-
-        if (execution.getStatus() == JobStatus.COMPLETED) {
-
-            jobAuditLogService.log(
-                    job,
-                    JobAuditAction.JOB_COMPLETED,
-                    "Legacy job execution completed successfully."
-            );
-
-        } else {
-
-            int retries = job.getRetryCount() == null
-                    ? 0
-                    : job.getRetryCount();
-
-            job.setRetryCount(retries + 1);
-
-            jobAuditLogService.log(
-                    job,
-                    JobAuditAction.JOB_FAILED,
-                    "Legacy job execution failed. Attempt: "
-                            + job.getRetryCount()
-                            + " | Error: "
-                            + execution.getErrorMessage()
-            );
-
-            if (job.getRetryCount() >= MAX_RETRIES
-                    && !deadLetterJobRepository.existsByJobId(job.getId())) {
-
-                DeadLetterJob deadLetterJob = new DeadLetterJob();
-
-                deadLetterJob.setJob(job);
-                deadLetterJob.setJobName(job.getName());
-                deadLetterJob.setAttemptCount(job.getRetryCount());
-                deadLetterJob.setErrorMessage(
-                        execution.getErrorMessage()
-                );
-                deadLetterJob.setPayload(job.getPayload());
-                deadLetterJob.setFailedAt(now);
-
-                deadLetterJobRepository.save(deadLetterJob);
-
-                jobAuditLogService.log(
-                        job,
-                        JobAuditAction.JOB_MOVED_TO_DLQ,
-                        "Legacy job moved to Dead-Letter Queue."
-                );
-            }
-        }
-
-        jobRepository.save(job);
-        jobExecutionRepository.save(execution);
-
-        return true;
+    if (job == null || execution == null || job.getId() == null) {
+        return false;
     }
+
+    /*
+     * Consistent lock order:
+     * 1. Parent Job.
+     * 2. Distributed Lock.
+     *
+     * Existing executions may finish after soft deletion.
+     */
+    Job currentJob = jobRepository
+            .findByIdForUpdate(job.getId())
+            .orElse(null);
+
+    if (currentJob == null) {
+        return false;
+    }
+
+    if (!ownsValidLock(
+            currentJob,
+            slotNumber,
+            lockOwner,
+            fencingToken
+    )) {
+        return false;
+    }
+
+    LocalDateTime now = LocalDateTime.now();
+
+    execution.setJob(currentJob);
+    execution.setFinishedAt(now);
+    currentJob.setUpdatedAt(now);
+
+    if (execution.getStatus() == JobStatus.COMPLETED) {
+
+        currentJob.setStatus(JobStatus.COMPLETED);
+
+        jobAuditLogService.log(
+                currentJob,
+                JobAuditAction.JOB_COMPLETED,
+                "Legacy job execution completed successfully."
+        );
+
+    } else {
+
+        int retries = currentJob.getRetryCount() == null
+                ? 0
+                : currentJob.getRetryCount();
+
+        currentJob.setRetryCount(retries + 1);
+        currentJob.setStatus(JobStatus.FAILED);
+
+        jobAuditLogService.log(
+                currentJob,
+                JobAuditAction.JOB_FAILED,
+                "Legacy job execution failed. Attempt: "
+                        + currentJob.getRetryCount()
+                        + " | Error: "
+                        + execution.getErrorMessage()
+        );
+
+        if (currentJob.getRetryCount() >= MAX_RETRIES
+                && !deadLetterJobRepository.existsByJobId(
+                        currentJob.getId()
+                )) {
+
+            DeadLetterJob deadLetterJob = new DeadLetterJob();
+
+            deadLetterJob.setJob(currentJob);
+            deadLetterJob.setJobName(currentJob.getName());
+            deadLetterJob.setAttemptCount(
+                    currentJob.getRetryCount()
+            );
+            deadLetterJob.setErrorMessage(
+                    execution.getErrorMessage()
+            );
+            deadLetterJob.setPayload(currentJob.getPayload());
+            deadLetterJob.setFailedAt(now);
+
+            deadLetterJobRepository.save(deadLetterJob);
+
+            jobAuditLogService.log(
+                    currentJob,
+                    JobAuditAction.JOB_MOVED_TO_DLQ,
+                    "Legacy job moved to Dead-Letter Queue."
+            );
+        }
+    }
+
+    jobRepository.save(currentJob);
+    jobExecutionRepository.save(execution);
+
+    return true;
+}
 
     // FENCING TOKEN VALIDATION
 
