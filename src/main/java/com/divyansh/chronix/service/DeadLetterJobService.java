@@ -48,15 +48,19 @@ public class DeadLetterJobService {
                                                 + deadLetterJobId
                                 )
                         );
+Job job = jobRepository.findByIdForUpdate(
+        deadLetterJob.getJob().getId()
+).orElseThrow(() ->
+        new JobNotFoundException(
+                "Cannot reprocess a missing job"
+        )
+);
 
-        Job job = deadLetterJob.getJob();
-
-        if (job == null || job.getDeletedAt() != null) {
-            throw new JobNotFoundException(
-                    "Cannot reprocess a deleted or missing job"
-            );
-        }
-
+if (job.getDeletedAt() != null) {
+    throw new JobNotFoundException(
+            "Cannot reprocess a deleted job"
+    );
+}
         DeadLetterJobResponse response =
                 toResponse(deadLetterJob);
 
