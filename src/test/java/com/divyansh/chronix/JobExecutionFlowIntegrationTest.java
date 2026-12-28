@@ -1,6 +1,7 @@
 
 package com.divyansh.chronix;
 
+import com.divyansh.chronix.entity.DeadLetterJob;
 import com.divyansh.chronix.entity.Job;
 import com.divyansh.chronix.entity.JobExecution;
 import com.divyansh.chronix.entity.JobRun;
@@ -8,18 +9,24 @@ import com.divyansh.chronix.entity.JobRunStatus;
 import com.divyansh.chronix.entity.JobRunTriggerType;
 import com.divyansh.chronix.entity.JobStatus;
 import com.divyansh.chronix.entity.ScheduleType;
+import com.divyansh.chronix.exception.JobNotFoundException;
 import com.divyansh.chronix.executor.JobExecutor;
+import com.divyansh.chronix.repository.DeadLetterJobRepository;
 import com.divyansh.chronix.repository.JobExecutionRepository;
 import com.divyansh.chronix.repository.JobRepository;
 import com.divyansh.chronix.repository.JobRunRepository;
+import com.divyansh.chronix.service.DeadLetterJobService;
+import com.divyansh.chronix.service.JobService;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -40,7 +47,21 @@ class JobExecutionFlowIntegrationTest {
     private JobExecutionRepository jobExecutionRepository;
 
     @Autowired
+    private JobService jobService;
+
+    @Autowired
+    private DeadLetterJobService deadLetterJobService;
+
+    @Autowired
+    private DeadLetterJobRepository deadLetterJobRepository;
+
+    @Autowired
     private JdbcTemplate jdbcTemplate;
+
+
+    // =========================================================
+    // TEST 1: Successful execution and lock release
+    // =========================================================
 
     @Test
     void successfulJobShouldCompleteAndReleaseLock() throws Exception {
@@ -56,6 +77,7 @@ class JobExecutionFlowIntegrationTest {
             JobExecution execution = waitForAttempt(run.getId(), 1);
 
             Job savedJob = jobRepository.findById(jobId).orElseThrow();
+
             JobRun savedRun = jobRunRepository.findById(run.getId())
                     .orElseThrow();
 
@@ -70,6 +92,11 @@ class JobExecutionFlowIntegrationTest {
             cleanup(jobId);
         }
     }
+
+
+    // =========================================================
+    // TEST 2: Permanent failure and DLQ
+    // =========================================================
 
     @Test
     void permanentlyFailingJobShouldMoveToDeadLetterQueue()
@@ -158,6 +185,11 @@ class JobExecutionFlowIntegrationTest {
         }
     }
 
+
+    // =========================================================
+    // TEST 3: Failed job recovers and completes on retry
+    // =========================================================
+
     @Test
     void failedJobShouldRecoverAndCompleteOnRetry() throws Exception {
 
@@ -174,6 +206,7 @@ class JobExecutionFlowIntegrationTest {
             assertEquals(JobStatus.FAILED, firstExecution.getStatus());
 
             Job failedJob = jobRepository.findById(jobId).orElseThrow();
+
             JobRun failedRun = jobRunRepository.findById(run.getId())
                     .orElseThrow();
 
@@ -186,6 +219,7 @@ class JobExecutionFlowIntegrationTest {
             jobRepository.saveAndFlush(failedJob);
 
             Job retryJob = jobRepository.findById(jobId).orElseThrow();
+
             JobRun retryRun = jobRunRepository.findById(run.getId())
                     .orElseThrow();
 
@@ -197,6 +231,7 @@ class JobExecutionFlowIntegrationTest {
             assertEquals(2, secondExecution.getAttemptNumber());
 
             Job completedJob = jobRepository.findById(jobId).orElseThrow();
+
             JobRun completedRun = jobRunRepository.findById(run.getId())
                     .orElseThrow();
 
@@ -218,6 +253,11 @@ class JobExecutionFlowIntegrationTest {
             cleanup(jobId);
         }
     }
+
+
+    // =========================================================
+    // TEST 4: Timeout and lock release
+    // =========================================================
 
     @Test
     void timedOutJobShouldFailAndReleaseLock() throws Exception {
@@ -241,6 +281,7 @@ class JobExecutionFlowIntegrationTest {
             );
 
             Job updatedJob = jobRepository.findById(jobId).orElseThrow();
+
             JobRun updatedRun = jobRunRepository.findById(run.getId())
                     .orElseThrow();
 
@@ -262,6 +303,11 @@ class JobExecutionFlowIntegrationTest {
             cleanup(jobId);
         }
     }
+
+
+    // =========================================================
+    // TEST 5: Repeated timeout moves job to DLQ exactly once
+    // =========================================================
 
     @Test
     void repeatedlyTimedOutJobShouldMoveToDeadLetterQueueExactlyOnce()
@@ -359,6 +405,12 @@ class JobExecutionFlowIntegrationTest {
         }
     }
 
+
+    // =========================================================
+    // TEST 6: Multiple workers cannot execute the same JobRun
+    // simultaneously
+    // =========================================================
+
     @Test
     void multipleWorkersShouldNotExecuteSameJobRunSimultaneously()
             throws Exception {
@@ -443,6 +495,435 @@ class JobExecutionFlowIntegrationTest {
         }
     }
 
+
+    // =========================================================
+    // TEST 7: Soft deletion preserves execution and audit history
+    // =========================================================
+
+    @Test
+    void softDeleteShouldPreserveExecutionAndAuditHistory()
+            throws Exception {
+
+        Job job = createJob("Soft Delete History Test", "SUCCESS");
+        Long jobId = job.getId();
+
+        try {
+            JobRun run = createRun(job);
+
+            jobExecutor.execute(job, run);
+
+            JobExecution execution = waitForAttempt(run.getId(), 1);
+
+            assertEquals(JobStatus.COMPLETED, execution.getStatus());
+
+            Integer runsBefore = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM job_runs WHERE job_id = ?",
+                    Integer.class,
+                    jobId
+            );
+
+            Integer executionsBefore = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM job_executions WHERE job_id = ?",
+                    Integer.class,
+                    jobId
+            );
+
+            jobService.deleteJob(jobId);
+
+            Job deletedJob = jobRepository.findById(jobId)
+                    .orElseThrow();
+
+            assertNotNull(deletedJob.getDeletedAt());
+
+            Integer runsAfter = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM job_runs WHERE job_id = ?",
+                    Integer.class,
+                    jobId
+            );
+
+            Integer executionsAfter = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM job_executions WHERE job_id = ?",
+                    Integer.class,
+                    jobId
+            );
+
+            Integer deletedAuditCount = jdbcTemplate.queryForObject(
+                    """
+                    SELECT COUNT(*)
+                    FROM job_audit_logs
+                    WHERE job_id = ?
+                      AND action = 'JOB_DELETED'
+                    """,
+                    Integer.class,
+                    jobId
+            );
+
+            assertEquals(runsBefore, runsAfter);
+            assertEquals(executionsBefore, executionsAfter);
+            assertEquals(1, deletedAuditCount);
+
+        } finally {
+            cleanup(jobId);
+        }
+    }
+
+
+    // =========================================================
+    // TEST 8: Deletion rejected when JobRun is RUNNING
+    // =========================================================
+
+    @Test
+    void deletionShouldBeRejectedWhenJobRunIsRunning() {
+
+        Job job = createJob("Running JobRun Deletion Test", "SUCCESS");
+        Long jobId = job.getId();
+
+        try {
+            JobRun run = createRun(job);
+
+            run.setStatus(JobRunStatus.RUNNING);
+            jobRunRepository.saveAndFlush(run);
+
+            assertThrows(
+                    IllegalStateException.class,
+                    () -> jobService.deleteJob(jobId)
+            );
+
+            Job unchangedJob = jobRepository.findById(jobId)
+                    .orElseThrow();
+
+            JobRun unchangedRun = jobRunRepository.findById(run.getId())
+                    .orElseThrow();
+
+            assertNull(unchangedJob.getDeletedAt());
+
+            assertEquals(
+                    JobRunStatus.RUNNING,
+                    unchangedRun.getStatus()
+            );
+
+        } finally {
+            cleanup(jobId);
+        }
+    }
+
+
+    // =========================================================
+    // TEST 9: Deletion rejected when JobExecution is RUNNING
+    // =========================================================
+
+    @Test
+    void deletionShouldBeRejectedWhenJobExecutionIsRunning() {
+
+        Job job = createJob(
+                "Running Execution Deletion Test",
+                "SUCCESS"
+        );
+
+        Long jobId = job.getId();
+
+        try {
+            JobRun run = createRun(job);
+
+            assertEquals(
+                    JobRunStatus.PENDING,
+                    run.getStatus()
+            );
+
+            JobExecution execution = new JobExecution();
+
+            execution.setJob(job);
+            execution.setJobRun(run);
+            execution.setStatus(JobStatus.RUNNING);
+            execution.setStartedAt(LocalDateTime.now());
+            execution.setAttemptNumber(1);
+
+            jobExecutionRepository.saveAndFlush(execution);
+
+            assertThrows(
+                    IllegalStateException.class,
+                    () -> jobService.deleteJob(jobId)
+            );
+
+            Job unchangedJob = jobRepository.findById(jobId)
+                    .orElseThrow();
+
+            JobExecution unchangedExecution =
+                    jobExecutionRepository.findById(execution.getId())
+                            .orElseThrow();
+
+            JobRun unchangedRun = jobRunRepository.findById(run.getId())
+                    .orElseThrow();
+
+            assertNull(unchangedJob.getDeletedAt());
+
+            assertEquals(
+                    JobStatus.RUNNING,
+                    unchangedExecution.getStatus()
+            );
+
+            assertEquals(
+                    JobRunStatus.PENDING,
+                    unchangedRun.getStatus()
+            );
+
+        } finally {
+            cleanup(jobId);
+        }
+    }
+
+
+    // =========================================================
+    // TEST 10: Deleted jobs cannot be dispatched
+    // =========================================================
+
+    @Test
+    void deletedJobShouldNotBeDispatched() {
+
+        Job job = createJob(
+                "Deleted Job Dispatch Protection Test",
+                "SUCCESS"
+        );
+
+        Long jobId = job.getId();
+
+        try {
+            JobRun run = createRun(job);
+
+            run.setScheduledFor(LocalDateTime.now().minusMinutes(1));
+            jobRunRepository.saveAndFlush(run);
+
+            List<JobRun> beforeDeletion =
+                    jobRunRepository.findDispatchableRuns(
+                            JobRunStatus.PENDING,
+                            LocalDateTime.now(),
+                            PageRequest.of(0, 100)
+                    );
+
+            assertTrue(
+                    beforeDeletion.stream()
+                            .anyMatch(candidate ->
+                                    candidate.getId().equals(run.getId())
+                            ),
+                    "Pending run should initially be dispatchable"
+            );
+
+            jobService.deleteJob(jobId);
+
+            List<JobRun> afterDeletion =
+                    jobRunRepository.findDispatchableRuns(
+                            JobRunStatus.PENDING,
+                            LocalDateTime.now(),
+                            PageRequest.of(0, 100)
+                    );
+
+            assertFalse(
+                    afterDeletion.stream()
+                            .anyMatch(candidate ->
+                                    candidate.getId().equals(run.getId())
+                            ),
+                    "Deleted job's run must not appear in dispatchable runs"
+            );
+
+            LocalDateTime now = LocalDateTime.now();
+
+            int claimed = jobRunRepository.claimDispatch(
+                    run.getId(),
+                    JobRunStatus.PENDING,
+                    "integration-test-scheduler",
+                    now,
+                    now.plusMinutes(5)
+            );
+
+            assertEquals(
+                    0,
+                    claimed,
+                    "A run belonging to a deleted job must not be claimed"
+            );
+
+            JobRun unchangedRun = jobRunRepository.findById(run.getId())
+                    .orElseThrow();
+
+            assertEquals(JobRunStatus.PENDING, unchangedRun.getStatus());
+            assertNull(unchangedRun.getDispatchOwner());
+            assertNull(unchangedRun.getDispatchUntil());
+
+        } finally {
+            cleanup(jobId);
+        }
+    }
+
+
+    // =========================================================
+    // TEST 11: Deleted jobs cannot be reprocessed from the DLQ
+    // =========================================================
+
+    @Test
+    void deletedJobShouldNotBeReprocessedFromDeadLetterQueue()
+            throws Exception {
+
+        Job job = createJob(
+                "Deleted Job DLQ Reprocessing Protection Test",
+                "FAIL"
+        );
+
+        Long jobId = job.getId();
+
+        try {
+            JobRun run = createRun(job);
+
+            // Permanently fail the job to create a real DLQ entry.
+            for (int attempt = 1; attempt <= 3; attempt++) {
+
+                Job currentJob = jobRepository.findById(jobId)
+                        .orElseThrow();
+
+                JobRun currentRun = jobRunRepository.findById(run.getId())
+                        .orElseThrow();
+
+                jobExecutor.execute(currentJob, currentRun);
+
+                JobExecution execution =
+                        waitForAttempt(run.getId(), attempt);
+
+                assertEquals(
+                        JobStatus.FAILED,
+                        execution.getStatus()
+                );
+
+                assertEquals(
+                        attempt,
+                        execution.getAttemptNumber()
+                );
+            }
+
+            Job failedJob = jobRepository.findById(jobId)
+                    .orElseThrow();
+
+            JobRun failedRun = jobRunRepository.findById(run.getId())
+                    .orElseThrow();
+
+            assertEquals(JobStatus.FAILED, failedJob.getStatus());
+            assertEquals(JobRunStatus.FAILED, failedRun.getStatus());
+
+            // Confirm that exactly one DLQ record exists.
+            Integer dlqCountBeforeDeletion = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM dead_letter_jobs WHERE job_id = ?",
+                    Integer.class,
+                    jobId
+            );
+
+            assertEquals(1, dlqCountBeforeDeletion);
+
+            // Get the DLQ record ID.
+            Long deadLetterJobId = jdbcTemplate.queryForObject(
+                    "SELECT id FROM dead_letter_jobs WHERE job_id = ?",
+                    Long.class,
+                    jobId
+            );
+
+            assertNotNull(deadLetterJobId);
+
+            DeadLetterJob deadLetterJob =
+                    deadLetterJobRepository.findById(deadLetterJobId)
+                            .orElseThrow();
+
+            assertEquals(
+                    jobId,
+                    deadLetterJob.getJob().getId()
+            );
+
+            // Record history counts before deletion.
+            Integer runsBeforeDeletion = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM job_runs WHERE job_id = ?",
+                    Integer.class,
+                    jobId
+            );
+
+            Integer executionsBeforeDeletion = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM job_executions WHERE job_id = ?",
+                    Integer.class,
+                    jobId
+            );
+
+            // Soft-delete the failed job.
+            jobService.deleteJob(jobId);
+
+            Job deletedJob = jobRepository.findById(jobId)
+                    .orElseThrow();
+
+            assertNotNull(deletedJob.getDeletedAt());
+
+            // Reprocessing must be rejected for a deleted parent job.
+            assertThrows(
+                    JobNotFoundException.class,
+                    () -> deadLetterJobService.reprocessJob(deadLetterJobId)
+            );
+
+            // The DLQ entry must remain available as historical data.
+            assertTrue(
+                    deadLetterJobRepository.existsById(deadLetterJobId),
+                    "DLQ history must remain after the reprocessing attempt"
+            );
+
+            Integer dlqCountAfterReprocessingAttempt =
+                    jdbcTemplate.queryForObject(
+                            "SELECT COUNT(*) FROM dead_letter_jobs WHERE job_id = ?",
+                            Integer.class,
+                            jobId
+                    );
+
+            assertEquals(1, dlqCountAfterReprocessingAttempt);
+
+            // No additional JobRun or JobExecution should be created.
+            Integer runsAfterReprocessingAttempt =
+                    jdbcTemplate.queryForObject(
+                            "SELECT COUNT(*) FROM job_runs WHERE job_id = ?",
+                            Integer.class,
+                            jobId
+                    );
+
+            Integer executionsAfterReprocessingAttempt =
+                    jdbcTemplate.queryForObject(
+                            "SELECT COUNT(*) FROM job_executions WHERE job_id = ?",
+                            Integer.class,
+                            jobId
+                    );
+
+            assertEquals(
+                    runsBeforeDeletion,
+                    runsAfterReprocessingAttempt
+            );
+
+            assertEquals(
+                    executionsBeforeDeletion,
+                    executionsAfterReprocessingAttempt
+            );
+
+            // The deletion audit record must also remain.
+            Integer deletedAuditCount = jdbcTemplate.queryForObject(
+                    """
+                    SELECT COUNT(*)
+                    FROM job_audit_logs
+                    WHERE job_id = ?
+                      AND action = 'JOB_DELETED'
+                    """,
+                    Integer.class,
+                    jobId
+            );
+
+            assertEquals(1, deletedAuditCount);
+
+        } finally {
+            cleanup(jobId);
+        }
+    }
+
+
+    // =========================================================
+    // HELPER: Create a test Job
+    // =========================================================
+
     private Job createJob(String name, String payload) {
 
         Job job = new Job();
@@ -459,6 +940,11 @@ class JobExecutionFlowIntegrationTest {
         return jobRepository.saveAndFlush(job);
     }
 
+
+    // =========================================================
+    // HELPER: Create a test JobRun
+    // =========================================================
+
     private JobRun createRun(Job job) {
 
         LocalDateTime now = LocalDateTime.now();
@@ -468,7 +954,9 @@ class JobExecutionFlowIntegrationTest {
         run.setJob(job);
         run.setStatus(JobRunStatus.PENDING);
         run.setTriggerType(JobRunTriggerType.MANUAL);
-        run.setOccurrenceKey("integration-test-" + java.util.UUID.randomUUID());
+        run.setOccurrenceKey(
+                "integration-test-" + UUID.randomUUID()
+        );
         run.setScheduledFor(now.plusDays(1));
         run.setCreatedAt(now);
         run.setUpdatedAt(now);
@@ -476,6 +964,11 @@ class JobExecutionFlowIntegrationTest {
 
         return jobRunRepository.saveAndFlush(run);
     }
+
+
+    // =========================================================
+    // HELPER: Wait for an execution attempt to finish
+    // =========================================================
 
     private JobExecution waitForAttempt(
             Long jobRunId,
@@ -504,11 +997,18 @@ class JobExecutionFlowIntegrationTest {
             Thread.sleep(200);
         }
 
-        fail("Timed out waiting for attempt " + expectedAttempt
-                + " for JobRun " + jobRunId);
+        fail(
+                "Timed out waiting for attempt " + expectedAttempt
+                        + " for JobRun " + jobRunId
+        );
 
         return null;
     }
+
+
+    // =========================================================
+    // HELPER: Count active distributed locks
+    // =========================================================
 
     private int getLockCount(Long jobId) {
 
@@ -524,30 +1024,41 @@ class JobExecutionFlowIntegrationTest {
         );
     }
 
+
+    // =========================================================
+    // HELPER: Clean up test data
+    // =========================================================
+
     private void cleanup(Long jobId) {
 
         jdbcTemplate.update(
-                "DELETE FROM job_audit_logs WHERE job_id = ?", jobId
+                "DELETE FROM job_audit_logs WHERE job_id = ?",
+                jobId
         );
 
         jdbcTemplate.update(
-                "DELETE FROM dead_letter_jobs WHERE job_id = ?", jobId
+                "DELETE FROM dead_letter_jobs WHERE job_id = ?",
+                jobId
         );
 
         jdbcTemplate.update(
-                "DELETE FROM job_executions WHERE job_id = ?", jobId
+                "DELETE FROM job_executions WHERE job_id = ?",
+                jobId
         );
 
         jdbcTemplate.update(
-                "DELETE FROM job_locks WHERE job_id = ?", jobId
+                "DELETE FROM job_locks WHERE job_id = ?",
+                jobId
         );
 
         jdbcTemplate.update(
-                "DELETE FROM job_runs WHERE job_id = ?", jobId
+                "DELETE FROM job_runs WHERE job_id = ?",
+                jobId
         );
 
         jdbcTemplate.update(
-                "DELETE FROM jobs WHERE id = ?", jobId
+                "DELETE FROM jobs WHERE id = ?",
+                jobId
         );
     }
 }
