@@ -1,9 +1,12 @@
+
 package com.divyansh.chronix.controller;
 
 import com.divyansh.chronix.dto.ExecutionMetricsResponse;
 import com.divyansh.chronix.dto.JobExecutionResponse;
+import com.divyansh.chronix.dto.JobRunMetricsResponse;
 import com.divyansh.chronix.dto.JobStatisticsResponse;
 import com.divyansh.chronix.service.JobExecutionService;
+import com.divyansh.chronix.service.JobRunMetricsService;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -13,50 +16,47 @@ import java.util.List;
 public class JobExecutionController {
 
     private final JobExecutionService jobExecutionService;
+    private final JobRunMetricsService jobRunMetricsService;
 
     public JobExecutionController(
-            JobExecutionService jobExecutionService) {
+            JobExecutionService jobExecutionService,
+            JobRunMetricsService jobRunMetricsService) {
 
         this.jobExecutionService = jobExecutionService;
+        this.jobRunMetricsService = jobRunMetricsService;
     }
 
-    // Get all execution history
     @GetMapping("/executions")
     public List<JobExecutionResponse> getAllExecutions() {
-
         return jobExecutionService.getAllExecutions();
     }
 
-    // Get execution history for a specific job
     @GetMapping("/jobs/{jobId}/executions")
     public List<JobExecutionResponse> getJobExecutions(
             @PathVariable Long jobId) {
-
         return jobExecutionService.getExecutionsByJobId(jobId);
     }
 
-    // Get global execution statistics
     @GetMapping("/executions/metrics")
     public ExecutionMetricsResponse getExecutionMetrics() {
-
         return jobExecutionService.getExecutionMetrics();
     }
 
-    // Get execution statistics for a specific job
     @GetMapping("/jobs/{jobId}/executions/metrics")
     public ExecutionMetricsResponse getExecutionMetricsByJobId(
             @PathVariable Long jobId) {
-
-        return jobExecutionService
-                .getExecutionMetricsByJobId(jobId);
+        return jobExecutionService.getExecutionMetricsByJobId(jobId);
     }
 
-    // Get simplified statistics for a specific job
     @GetMapping("/jobs/{jobId}/statistics")
     public JobStatisticsResponse getJobStatistics(
             @PathVariable Long jobId) {
+        return jobExecutionService.getJobStatistics(jobId);
+    }
 
-        return jobExecutionService
-                .getJobStatistics(jobId);
+    // Final outcomes of job runs, counted independently of retries.
+    @GetMapping("/runs/metrics")
+    public JobRunMetricsResponse getJobRunMetrics() {
+        return jobRunMetricsService.getMetrics();
     }
 }

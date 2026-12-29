@@ -1,3 +1,4 @@
+
 package com.divyansh.chronix.repository;
 
 import com.divyansh.chronix.entity.JobRun;
@@ -96,6 +97,17 @@ public interface JobRunRepository extends JpaRepository<JobRun, Long> {
     );
 
     long countByStatus(JobRunStatus status);
+
+    // Counts only runs belonging to non-deleted jobs.
+    @Query("""
+            SELECT COUNT(r)
+            FROM JobRun r
+            WHERE r.status = :status
+            AND r.job.deletedAt IS NULL
+            """)
+    long countActiveRunsByStatus(
+            @Param("status") JobRunStatus status
+    );
 
     @Query("SELECT COALESCE(SUM(r.attemptCount), 0) FROM JobRun r")
     Long getTotalAttempts();
