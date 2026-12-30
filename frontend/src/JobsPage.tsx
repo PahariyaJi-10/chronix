@@ -2,8 +2,11 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import {
   AlertCircle,
+  CalendarClock,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Plus,
   RefreshCw,
   Search,
   SlidersHorizontal,
@@ -18,6 +21,10 @@ type JobStatus =
   | 'FAILED'
   | 'CANCELLED'
   | 'PAUSED'
+
+type JobType = 'EMAIL' | 'SMS' | 'REPORT' | 'BACKUP'
+type JobPriority = 'HIGH' | 'MEDIUM' | 'LOW'
+type ScheduleType = 'ONE_TIME' | 'DAILY' | 'HOURLY' | 'CRON'
 
 interface Job {
   id: number
@@ -42,6 +49,21 @@ interface JobsResponse {
   size?: number
 }
 
+interface JobForm {
+  name: string
+  type: JobType
+  priority: JobPriority
+  scheduledAt: string
+  payload: string
+  scheduleType: ScheduleType
+  cronExpression: string
+  dependsOnJobId: string
+  tags: string
+  rateLimit: string
+  rateLimitWindowSeconds: string
+  maxConcurrentExecutions: string
+}
+
 const initialFilters = {
   search: '',
   tag: '',
@@ -49,6 +71,30 @@ const initialFilters = {
   priority: '',
   type: '',
   scheduleType: '',
+}
+
+function getDefaultScheduledAt() {
+  const date = new Date(Date.now() + 10 * 60 * 1000)
+  const offset = date.getTimezoneOffset() * 60 * 1000
+
+  return new Date(date.getTime() - offset).toISOString().slice(0, 16)
+}
+
+function createInitialForm(): JobForm {
+  return {
+    name: '',
+    type: 'EMAIL',
+    priority: 'MEDIUM',
+    scheduledAt: getDefaultScheduledAt(),
+    payload: '',
+    scheduleType: 'ONE_TIME',
+    cronExpression: '',
+    dependsOnJobId: '',
+    tags: '',
+    rateLimit: '',
+    rateLimitWindowSeconds: '',
+    maxConcurrentExecutions: '1',
+  }
 }
 
 function StatusBadge({ status }: { status: string }) {
@@ -86,6 +132,12 @@ export default function JobsPage() {
 
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+
+  const [createModalOpen, setCreateModalOpen] = useState(false)
+  const [form, setForm] = useState<JobForm>(createInitialForm)
+  const [creating, setCreating] = useState(false)
+  const [createError, setCreateError] = useState('')
+  const [successMessage, setSuccessMessage] = useState('')
 
   const loadJobs = useCallback(async (signal?: AbortSignal) => {
     setLoading(true)
@@ -163,6 +215,159 @@ export default function JobsPage() {
     }))
   }
 
+  function updateForm<K extends keyof JobForm>(key: K, value: JobForm[K]) {
+    setForm((current) => ({
+      ...current,
+      [key]: value,
+    }))
+  }
+
+  function openCreateModal() {
+    setForm(createInitialForm())
+    setCreateError('')
+    setSuccessMessage('')
+    setCreateModalOpen(true)
+  }
+
+  function closeCreateModal() {
+    if (creating) return
+
+    setCreateModalOpen(false)
+    setCreateError('')
+  }
+
+  async function createJob(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setCreateError('')
+    setSuccessMessage('')
+
+    if (form.scheduleType === 'CRON' && !form.cronExpression.trim()) {
+      setCreateError('Please enter a cron expression.')
+      return
+    }
+
+    if (
+      form.scheduledAt &&
+      new Date(form.scheduledAt).getTime() < Date.now()
+    ) {
+      setCreateError('Scheduled time must be in the present or future.')
+      return
+    }
+
+    const optionalPositiveNumber = (value: string) => {
+      if (!value.trim()) return null
+
+      const number = Number(value)
+
+      return Number.isInteger(number) && number >= 1
+        ? number
+        : null
+    }
+
+    const optionalFields = [
+      { label: 'Dependency job ID', value: form.dependsOnJobId },
+      { label: 'Rate limit', value: form.rateLimit },
+      {
+        label: 'Rate limit window',
+        value: form.rateLimitWindowSeconds,
+      },
+      {
+        label: 'Maximum concurrent executions',
+        value: form.maxConcurrentExecutions,
+      },
+    ]
+
+    for (const field of optionalFields) {
+      if (
+        field.value.trim() &&
+        optionalPositiveNumber(field.value) === null
+      ) {
+        setCreateError(`${field.label} must be a positive whole number.`)
+        return
+      }
+    }
+
+    if (
+      Boolean(form.rateLimit) !== Boolean(form.rateLimitWindowSeconds)
+    ) {
+      setCreateError(
+        'Enter both the rate limit and its time window, or leave both empty.',
+      )
+      return
+    }
+
+    const payload = {
+      name: form.name.trim(),
+      type: form.type,
+      priority: form.priority,
+      scheduledAt: form.scheduledAt,
+      payload: form.payload,
+      scheduleType: form.scheduleType,
+      cronExpression:
+        form.scheduleType === 'CRON'
+          ? form.cronExpression.trim()
+          : null,
+      dependsOnJobId: form.dependsOnJobId
+        ? Number(form.dependsOnJobId)
+        : null,
+      tags: form.tags.trim() || null,
+      rateLimit: optionalPositiveNumber(form.rateLimit),
+      rateLimitWindowSeconds: optionalPositiveNumber(
+        form.rateLimitWindowSeconds,
+      ),
+      maxConcurrentExecutions: optionalPositiveNumber(
+        form.maxConcurrentExecutions,
+      ),
+    }
+
+    setCreating(true)
+
+    try {
+      const response = await fetch('/api/jobs', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+      })
+
+      const result = await response.json().catch(() => null)
+
+      if (!response.ok) {
+        const message =
+          result?.message ||
+          result?.detail ||
+          result?.error ||
+          `Unable to create job (HTTP ${response.status}).`
+
+        throw new Error(
+          typeof message === 'string'
+            ? message
+            : 'Please check the submitted job details.',
+        )
+      }
+
+      setCreateModalOpen(false)
+      setForm(createInitialForm())
+      setCreateError('')
+      setSuccessMessage('Job created successfully.')
+
+      setPage(0)
+
+      if (page === 0) {
+        void loadJobs()
+      }
+    } catch (err) {
+      setCreateError(
+        err instanceof Error
+          ? err.message
+          : 'Something went wrong while creating the job.',
+      )
+    } finally {
+      setCreating(false)
+    }
+  }
+
   const hasActiveFilters = Object.values(appliedFilters).some(
     (value) => value.trim() !== '',
   )
@@ -187,6 +392,15 @@ export default function JobsPage() {
 
           <button
             type="button"
+            className="create-job-button"
+            onClick={openCreateModal}
+          >
+            <Plus size={16} />
+            Create Job
+          </button>
+
+          <button
+            type="button"
             className="refresh-button"
             onClick={() => void loadJobs()}
             disabled={loading}
@@ -199,6 +413,20 @@ export default function JobsPage() {
           </button>
         </div>
       </section>
+
+      {successMessage && (
+        <div className="success-banner">
+          <CheckCircle2 size={18} />
+          <span>{successMessage}</span>
+          <button
+            type="button"
+            onClick={() => setSuccessMessage('')}
+            aria-label="Dismiss success message"
+          >
+            <X size={15} />
+          </button>
+        </div>
+      )}
 
       {/* Filters */}
       <form className="panel jobs-filter-panel" onSubmit={applyFilters}>
@@ -517,6 +745,293 @@ export default function JobsPage() {
           </div>
         </div>
       </section>
+
+      {/* Create Job Modal */}
+      {createModalOpen && (
+        <div
+          className="modal-overlay"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) {
+              closeCreateModal()
+            }
+          }}
+        >
+          <section
+            className="create-job-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="create-job-title"
+          >
+            <div className="create-modal-header">
+              <div className="create-modal-title">
+                <div className="create-modal-icon">
+                  <CalendarClock size={20} />
+                </div>
+
+                <div>
+                  <h2 id="create-job-title">Create new job</h2>
+                  <p>Configure and schedule a new Chronix job.</p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                className="modal-close-button"
+                onClick={closeCreateModal}
+                disabled={creating}
+                aria-label="Close modal"
+              >
+                <X size={19} />
+              </button>
+            </div>
+
+            <form className="create-job-form" onSubmit={createJob}>
+              <div className="form-section-heading">
+                <span>GENERAL INFORMATION</span>
+              </div>
+
+              <label className="form-field full-width">
+                <span>Job name <b>*</b></span>
+                <input
+                  type="text"
+                  value={form.name}
+                  onChange={(event) =>
+                    updateForm('name', event.target.value)
+                  }
+                  placeholder="e.g. Daily Sales Report"
+                  maxLength={150}
+                  required
+                />
+              </label>
+
+              <div className="form-grid">
+                <label className="form-field">
+                  <span>Job type <b>*</b></span>
+                  <select
+                    value={form.type}
+                    onChange={(event) =>
+                      updateForm('type', event.target.value as JobType)
+                    }
+                    required
+                  >
+                    <option value="EMAIL">EMAIL</option>
+                    <option value="SMS">SMS</option>
+                    <option value="REPORT">REPORT</option>
+                    <option value="BACKUP">BACKUP</option>
+                  </select>
+                </label>
+
+                <label className="form-field">
+                  <span>Priority <b>*</b></span>
+                  <select
+                    value={form.priority}
+                    onChange={(event) =>
+                      updateForm(
+                        'priority',
+                        event.target.value as JobPriority,
+                      )
+                    }
+                    required
+                  >
+                    <option value="HIGH">HIGH</option>
+                    <option value="MEDIUM">MEDIUM</option>
+                    <option value="LOW">LOW</option>
+                  </select>
+                </label>
+              </div>
+
+              <label className="form-field full-width">
+                <span>Payload <b>*</b></span>
+                <textarea
+                  value={form.payload}
+                  onChange={(event) =>
+                    updateForm('payload', event.target.value)
+                  }
+                  placeholder="Enter the job payload..."
+                  rows={4}
+                  required
+                />
+                <small>
+                  Data or instructions that will be passed to the job executor.
+                </small>
+              </label>
+
+              <div className="form-section-heading">
+                <span>SCHEDULING</span>
+              </div>
+
+              <div className="form-grid">
+                <label className="form-field">
+                  <span>Schedule type <b>*</b></span>
+                  <select
+                    value={form.scheduleType}
+                    onChange={(event) =>
+                      updateForm(
+                        'scheduleType',
+                        event.target.value as ScheduleType,
+                      )
+                    }
+                    required
+                  >
+                    <option value="ONE_TIME">ONE_TIME</option>
+                    <option value="DAILY">DAILY</option>
+                    <option value="HOURLY">HOURLY</option>
+                    <option value="CRON">CRON</option>
+                  </select>
+                </label>
+
+                <label className="form-field">
+                  <span>Scheduled at <b>*</b></span>
+                  <input
+                    type="datetime-local"
+                    value={form.scheduledAt}
+                    min={getDefaultScheduledAt()}
+                    onChange={(event) =>
+                      updateForm('scheduledAt', event.target.value)
+                    }
+                    required
+                  />
+                </label>
+              </div>
+
+              {form.scheduleType === 'CRON' && (
+                <label className="form-field full-width">
+                  <span>Cron expression <b>*</b></span>
+                  <input
+                    type="text"
+                    value={form.cronExpression}
+                    onChange={(event) =>
+                      updateForm('cronExpression', event.target.value)
+                    }
+                    placeholder="e.g. 0 0 9 * * *"
+                    required
+                  />
+                  <small>
+                    Enter a cron expression supported by your Chronix scheduler.
+                  </small>
+                </label>
+              )}
+
+              <div className="form-section-heading">
+                <span>ADVANCED CONFIGURATION</span>
+                <small>All fields in this section are optional.</small>
+              </div>
+
+              <div className="form-grid">
+                <label className="form-field">
+                  <span>Dependency job ID</span>
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={form.dependsOnJobId}
+                    onChange={(event) =>
+                      updateForm('dependsOnJobId', event.target.value)
+                    }
+                    placeholder="e.g. 120"
+                  />
+                </label>
+
+                <label className="form-field">
+                  <span>Tags</span>
+                  <input
+                    type="text"
+                    value={form.tags}
+                    onChange={(event) =>
+                      updateForm('tags', event.target.value)
+                    }
+                    placeholder="reports, daily"
+                  />
+                </label>
+
+                <label className="form-field">
+                  <span>Rate limit</span>
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={form.rateLimit}
+                    onChange={(event) =>
+                      updateForm('rateLimit', event.target.value)
+                    }
+                    placeholder="e.g. 10"
+                  />
+                </label>
+
+                <label className="form-field">
+                  <span>Rate limit window (seconds)</span>
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={form.rateLimitWindowSeconds}
+                    onChange={(event) =>
+                      updateForm(
+                        'rateLimitWindowSeconds',
+                        event.target.value,
+                      )
+                    }
+                    placeholder="e.g. 60"
+                  />
+                </label>
+
+                <label className="form-field full-width">
+                  <span>Maximum concurrent executions</span>
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={form.maxConcurrentExecutions}
+                    onChange={(event) =>
+                      updateForm(
+                        'maxConcurrentExecutions',
+                        event.target.value,
+                      )
+                    }
+                    placeholder="1"
+                  />
+                </label>
+              </div>
+
+              {createError && (
+                <div className="create-form-error">
+                  <AlertCircle size={16} />
+                  <span>{createError}</span>
+                </div>
+              )}
+
+              <div className="create-modal-footer">
+                <button
+                  type="button"
+                  className="modal-cancel-button"
+                  onClick={closeCreateModal}
+                  disabled={creating}
+                >
+                  Cancel
+                </button>
+
+                <button
+                  type="submit"
+                  className="create-job-button"
+                  disabled={creating}
+                >
+                  {creating ? (
+                    <>
+                      <RefreshCw size={15} className="spinning" />
+                      Creating...
+                    </>
+                  ) : (
+                    <>
+                      <Plus size={16} />
+                      Create Job
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
     </div>
   )
 }
