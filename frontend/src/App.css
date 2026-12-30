@@ -2723,3 +2723,268 @@
     gap: 11px;
   }
 }
+/* Dead Letter Queue */
+.dlq-page {
+  animation: fadeIn 0.25s ease;
+}
+
+.dlq-metrics {
+  margin-bottom: 24px;
+}
+
+.metric-icon.orange {
+  color: #fb923c;
+  background: rgba(249, 115, 22, 0.13);
+}
+
+.dlq-panel {
+  overflow: hidden;
+}
+
+.dlq-record-count,
+.dlq-attempt-count {
+  color: #c4b5fd;
+  background: rgba(139, 92, 246, 0.12);
+  border: 1px solid rgba(139, 92, 246, 0.2);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.dlq-toolbar {
+  padding: 16px 20px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.1);
+}
+
+.dlq-search {
+  max-width: 420px;
+}
+
+.dlq-table {
+  min-width: 800px;
+}
+
+.dlq-job-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.dlq-job-cell strong {
+  color: #e2e8f0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.dlq-job-cell span,
+.dlq-date {
+  color: #94a3b8;
+  font-size: 12px;
+}
+
+.dlq-actions {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.dlq-icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  color: #a5b4fc;
+  background: rgba(99, 102, 241, 0.1);
+  border: 1px solid rgba(129, 140, 248, 0.18);
+  border-radius: 8px;
+  cursor: pointer;
+  transition: 0.2s ease;
+}
+
+.dlq-icon-button:hover {
+  color: #fff;
+  background: rgba(99, 102, 241, 0.22);
+}
+
+.dlq-reprocess-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 8px 12px;
+  color: #ddd6fe;
+  background: rgba(124, 58, 237, 0.18);
+  border: 1px solid rgba(167, 139, 250, 0.3);
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: 0.2s ease;
+  white-space: nowrap;
+}
+
+.dlq-reprocess-button:hover:not(:disabled) {
+  color: #fff;
+  background: rgba(124, 58, 237, 0.35);
+}
+
+.dlq-reprocess-button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.dlq-empty {
+  height: 190px;
+  text-align: center;
+  color: #94a3b8;
+}
+
+.dlq-empty svg {
+  display: block;
+  margin: 0 auto 12px;
+  color: #4ade80;
+}
+
+.dlq-empty strong,
+.dlq-empty span {
+  display: block;
+}
+
+.dlq-empty strong {
+  color: #e2e8f0;
+  margin-bottom: 6px;
+}
+
+.dlq-empty span {
+  font-size: 12px;
+}
+
+.dlq-success-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 18px;
+  padding: 13px 16px;
+  color: #86efac;
+  background: rgba(34, 197, 94, 0.09);
+  border: 1px solid rgba(34, 197, 94, 0.2);
+  border-radius: 10px;
+  font-size: 13px;
+}
+
+.dlq-success-banner button {
+  display: inline-flex;
+  margin-left: auto;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+
+.dlq-modal-overlay {
+  z-index: 1000;
+}
+
+.dlq-detail-modal {
+  width: min(620px, calc(100vw - 32px));
+  max-height: 85vh;
+  overflow-y: auto;
+}
+
+.dlq-modal-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 20px;
+  margin-bottom: 22px;
+}
+
+.dlq-modal-heading h2 {
+  margin: 10px 0 5px;
+  color: #f1f5f9;
+  font-size: 20px;
+}
+
+.dlq-modal-heading p {
+  margin: 0;
+  color: #94a3b8;
+  font-size: 12px;
+}
+
+.dlq-detail-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-bottom: 22px;
+}
+
+.dlq-detail-grid > div {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px;
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  border-radius: 10px;
+}
+
+.dlq-detail-grid span {
+  color: #94a3b8;
+  font-size: 11px;
+}
+
+.dlq-detail-grid strong {
+  color: #e2e8f0;
+  font-size: 13px;
+}
+
+.dlq-detail-section {
+  margin-top: 20px;
+}
+
+.dlq-detail-section h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 10px;
+  color: #cbd5e1;
+  font-size: 13px;
+}
+
+.dlq-code-block {
+  max-height: 220px;
+  overflow: auto;
+  padding: 14px;
+  color: #fca5a5;
+  background: rgba(15, 23, 42, 0.75);
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  border-radius: 9px;
+  font-family: monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.dlq-detail-section:last-of-type .dlq-code-block {
+  color: #cbd5e1;
+}
+
+.dlq-modal-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 24px;
+}
+
+@media (max-width: 700px) {
+  .dlq-detail-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .dlq-modal-footer {
+    flex-wrap: wrap;
+  }
+}

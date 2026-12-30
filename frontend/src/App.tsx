@@ -39,6 +39,7 @@ import {
 import JobsPage from './JobsPage'
 import ExecutionsPage from './ExecutionsPage'
 import RunsPage from './RunsPage'
+import DLQPage from './DLQPage'
 import './App.css'
 
 type JobStatus =
@@ -49,7 +50,7 @@ type JobStatus =
   | 'CANCELLED'
   | 'PAUSED'
 
-type ActivePage = 'overview' | 'jobs' | 'executions' | 'runs'
+type ActivePage = 'overview' | 'jobs' | 'executions' | 'runs' | 'dlq'
 
 interface Job {
   id: number
@@ -316,6 +317,7 @@ function App() {
     jobs: 'Jobs',
     executions: 'Executions',
     runs: 'Runs',
+    dlq: 'Dead Letter Queue',
   }
 
   return (
@@ -385,10 +387,13 @@ function App() {
             <span className="nav-count">{jobRunMetrics.totalRuns}</span>
           </button>
 
-          <a className="nav-link" href="#dead-letter">
+          <button
+            className={`nav-link ${activePage === 'dlq' ? 'active' : ''}`}
+            onClick={() => setActivePage('dlq')}
+          >
             <AlertCircle size={18} />
             <span>Dead Letter Queue</span>
-          </a>
+          </button>
 
           <a className="nav-link" href="#audit">
             <FileText size={18} />
@@ -1020,8 +1025,10 @@ function App() {
           <JobsPage />
         ) : activePage === 'executions' ? (
           <ExecutionsPage />
-        ) : (
+        ) : activePage === 'runs' ? (
           <RunsPage />
+        ) : (
+          <DLQPage />
         )}
       </main>
     </div>
