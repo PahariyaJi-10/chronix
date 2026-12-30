@@ -36,6 +36,7 @@ import {
   YAxis,
 } from 'recharts'
 import JobsPage from './JobsPage'
+import ExecutionsPage from './ExecutionsPage'
 import './App.css'
 
 type JobStatus =
@@ -166,7 +167,7 @@ function PriorityBadge({ priority }: { priority: string | null }) {
 }
 
 function App() {
-  const [activePage, setActivePage] = useState<'overview' | 'jobs'>('overview')
+  const [activePage, setActivePage] = useState<'overview' | 'jobs' | 'executions'>('overview')
 
   const [jobRunMetrics, setJobRunMetrics] =
     useState<JobRunMetrics>(emptyJobRunMetrics)
@@ -353,10 +354,14 @@ function App() {
             <span className="nav-count">{jobMetrics.totalJobs}</span>
           </button>
 
-          <a className="nav-link" href="#executions">
+          <button
+            className={`nav-link ${activePage === 'executions' ? 'active' : ''}`}
+            onClick={() => setActivePage('executions')}
+          >
             <Activity size={18} />
             <span>Executions</span>
-          </a>
+            <span className="nav-count">{executionMetrics.totalExecutions}</span>
+          </button>
 
           <a className="nav-link" href="#dead-letter">
             <AlertCircle size={18} />
@@ -432,7 +437,7 @@ function App() {
             <span>Workspace</span>
             <span className="breadcrumb-separator">/</span>
             <strong>
-              {activePage === 'overview' ? 'Overview' : 'Jobs'}
+              {activePage === 'overview' ? 'Overview' : activePage === 'jobs' ? 'Jobs' : 'Executions'}
             </strong>
           </div>
 
@@ -999,8 +1004,10 @@ function App() {
               <span>Built for reliable job orchestration.</span>
             </footer>
           </div>
-        ) : (
+        ) : activePage === 'jobs' ? (
           <JobsPage />
+        ) : (
+          <ExecutionsPage />
         )}
       </main>
     </div>
