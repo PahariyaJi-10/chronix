@@ -13,6 +13,7 @@ import {
   Command,
   FileText,
   Gauge,
+  GitBranch,
   LayoutDashboard,
   ListTodo,
   RefreshCw,
@@ -37,6 +38,7 @@ import {
 } from 'recharts'
 import JobsPage from './JobsPage'
 import ExecutionsPage from './ExecutionsPage'
+import RunsPage from './RunsPage'
 import './App.css'
 
 type JobStatus =
@@ -46,6 +48,8 @@ type JobStatus =
   | 'FAILED'
   | 'CANCELLED'
   | 'PAUSED'
+
+type ActivePage = 'overview' | 'jobs' | 'executions' | 'runs'
 
 interface Job {
   id: number
@@ -167,7 +171,7 @@ function PriorityBadge({ priority }: { priority: string | null }) {
 }
 
 function App() {
-  const [activePage, setActivePage] = useState<'overview' | 'jobs' | 'executions'>('overview')
+  const [activePage, setActivePage] = useState<ActivePage>('overview')
 
   const [jobRunMetrics, setJobRunMetrics] =
     useState<JobRunMetrics>(emptyJobRunMetrics)
@@ -307,6 +311,13 @@ function App() {
   const successRate = Number(executionMetrics.successRate || 0)
   const failureRate = Number(executionMetrics.failureRate || 0)
 
+  const pageTitle: Record<ActivePage, string> = {
+    overview: 'Overview',
+    jobs: 'Jobs',
+    executions: 'Executions',
+    runs: 'Runs',
+  }
+
   return (
     <div className="app-shell">
       <aside className="sidebar">
@@ -360,7 +371,18 @@ function App() {
           >
             <Activity size={18} />
             <span>Executions</span>
-            <span className="nav-count">{executionMetrics.totalExecutions}</span>
+            <span className="nav-count">
+              {executionMetrics.totalExecutions}
+            </span>
+          </button>
+
+          <button
+            className={`nav-link ${activePage === 'runs' ? 'active' : ''}`}
+            onClick={() => setActivePage('runs')}
+          >
+            <GitBranch size={18} />
+            <span>Runs</span>
+            <span className="nav-count">{jobRunMetrics.totalRuns}</span>
           </button>
 
           <a className="nav-link" href="#dead-letter">
@@ -436,9 +458,7 @@ function App() {
           <div className="breadcrumbs">
             <span>Workspace</span>
             <span className="breadcrumb-separator">/</span>
-            <strong>
-              {activePage === 'overview' ? 'Overview' : activePage === 'jobs' ? 'Jobs' : 'Executions'}
-            </strong>
+            <strong>{pageTitle[activePage]}</strong>
           </div>
 
           <div className="topbar-actions">
@@ -637,10 +657,7 @@ function App() {
                           stroke="none"
                         >
                           {jobStatusData.map((entry) => (
-                            <Cell
-                              key={entry.name}
-                              fill={entry.color}
-                            />
+                            <Cell key={entry.name} fill={entry.color} />
                           ))}
                         </Pie>
 
@@ -705,9 +722,7 @@ function App() {
                           {item.name}
                         </span>
 
-                        <strong>
-                          {loading ? '—' : item.value}
-                        </strong>
+                        <strong>{loading ? '—' : item.value}</strong>
                       </div>
                     ))}
                   </div>
@@ -792,10 +807,7 @@ function App() {
                         barSize={19}
                       >
                         {executionData.map((entry) => (
-                          <Cell
-                            key={entry.name}
-                            fill={entry.fill}
-                          />
+                          <Cell key={entry.name} fill={entry.fill} />
                         ))}
                       </Bar>
                     </BarChart>
@@ -1006,8 +1018,10 @@ function App() {
           </div>
         ) : activePage === 'jobs' ? (
           <JobsPage />
-        ) : (
+        ) : activePage === 'executions' ? (
           <ExecutionsPage />
+        ) : (
+          <RunsPage />
         )}
       </main>
     </div>
