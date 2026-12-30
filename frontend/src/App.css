@@ -1724,3 +1724,13 @@
     grid-column: auto;
   }
 }
+
+/* Jobs page automatic refresh indicator */
+
+.auto-refresh-label {
+  display: inline-block;
+  margin-left: 5px;
+  color: #71819a;
+  font-size: 10px;
+  font-weight: 500;
+}

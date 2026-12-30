@@ -1,5 +1,11 @@
 
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from 'react'
 import {
   AlertCircle,
   CalendarClock,
@@ -133,67 +139,99 @@ export default function JobsPage() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
+  const [lastRefreshed, setLastRefreshed] = useState<Date | null>(null)
+
+  // Prevent overlapping background refresh requests.
+  const refreshingRef = useRef(false)
+
   const [createModalOpen, setCreateModalOpen] = useState(false)
   const [form, setForm] = useState<JobForm>(createInitialForm)
   const [creating, setCreating] = useState(false)
   const [createError, setCreateError] = useState('')
   const [successMessage, setSuccessMessage] = useState('')
 
-  const loadJobs = useCallback(async (signal?: AbortSignal) => {
-    setLoading(true)
-    setError('')
-
-    try {
-      const params = new URLSearchParams({
-        page: String(page),
-        size: String(size),
-        sortBy,
-        direction,
-      })
-
-      Object.entries(appliedFilters).forEach(([key, value]) => {
-        if (value.trim()) {
-          params.set(key, value.trim())
-        }
-      })
-
-      const response = await fetch(`/api/jobs?${params.toString()}`, {
-        signal,
-      })
-
-      if (!response.ok) {
-        throw new Error(`Jobs API returned HTTP ${response.status}`)
-      }
-
-      const data: JobsResponse = await response.json()
-
-      setJobs(data.content ?? [])
-      setTotalElements(data.totalElements ?? 0)
-      setTotalPages(data.totalPages ?? 0)
-    } catch (err) {
-      if (err instanceof Error && err.name === 'AbortError') {
+  const loadJobs = useCallback(
+    async (signal?: AbortSignal, silent = false) => {
+      if (silent && refreshingRef.current) {
         return
       }
 
-      setError(
-        err instanceof Error ? err.message : 'Unable to load jobs.',
-      )
-      setJobs([])
-      setTotalElements(0)
-      setTotalPages(0)
-    } finally {
-      if (!signal?.aborted) {
-        setLoading(false)
+      if (silent) {
+        refreshingRef.current = true
+      } else {
+        setLoading(true)
+        setError('')
       }
-    }
-  }, [page, size, sortBy, direction, appliedFilters])
 
+      try {
+        const params = new URLSearchParams({
+          page: String(page),
+          size: String(size),
+          sortBy,
+          direction,
+        })
+
+        Object.entries(appliedFilters).forEach(([key, value]) => {
+          if (value.trim()) {
+            params.set(key, value.trim())
+          }
+        })
+
+        const response = await fetch(`/api/jobs?${params.toString()}`, {
+          signal,
+        })
+
+        if (!response.ok) {
+          throw new Error(`Jobs API returned HTTP ${response.status}`)
+        }
+
+        const data: JobsResponse = await response.json()
+
+        setJobs(data.content ?? [])
+        setTotalElements(data.totalElements ?? 0)
+        setTotalPages(data.totalPages ?? 0)
+        setLastRefreshed(new Date())
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') {
+          return
+        }
+
+        // Background refresh failures should not clear the existing table.
+        if (!silent) {
+          setError(
+            err instanceof Error ? err.message : 'Unable to load jobs.',
+          )
+          setJobs([])
+          setTotalElements(0)
+          setTotalPages(0)
+        }
+      } finally {
+        if (silent) {
+          refreshingRef.current = false
+        } else if (!signal?.aborted) {
+          setLoading(false)
+        }
+      }
+    },
+    [page, size, sortBy, direction, appliedFilters],
+  )
+
+  // Initial load and reload when filters, sorting or page changes.
   useEffect(() => {
     const controller = new AbortController()
 
     void loadJobs(controller.signal)
 
     return () => controller.abort()
+  }, [loadJobs])
+
+  // Automatically refresh job data every 5 seconds.
+  useEffect(() => {
+    const interval = window.setInterval(() => {
+      void loadJobs(undefined, true)
+    }, 5000)
+
+    return () => window.clearInterval(interval)
   }, [loadJobs])
 
   function applyFilters(event: FormEvent<HTMLFormElement>) {
@@ -388,6 +426,11 @@ export default function JobsPage() {
         <div className="heading-actions">
           <span className="last-updated">
             {totalElements.toLocaleString('en-IN')} total jobs
+            {lastRefreshed && (
+              <span className="auto-refresh-label">
+                {' '}· Auto-refresh: 5s
+              </span>
+            )}
           </span>
 
           <button
@@ -428,7 +471,6 @@ export default function JobsPage() {
         </div>
       )}
 
-      {/* Filters */}
       <form className="panel jobs-filter-panel" onSubmit={applyFilters}>
         <div className="jobs-filter-heading">
           <div>
@@ -594,7 +636,6 @@ export default function JobsPage() {
         )}
       </form>
 
-      {/* Error */}
       {error && (
         <div className="error-banner">
           <AlertCircle size={18} />
@@ -613,7 +654,6 @@ export default function JobsPage() {
         </div>
       )}
 
-      {/* Jobs table */}
       <section className="panel jobs-panel jobs-full-panel">
         <div className="panel-heading jobs-heading">
           <div>
@@ -706,7 +746,6 @@ export default function JobsPage() {
           </table>
         </div>
 
-        {/* Pagination */}
         <div className="jobs-pagination">
           <span>
             Showing{' '}
@@ -746,7 +785,6 @@ export default function JobsPage() {
         </div>
       </section>
 
-      {/* Create Job Modal */}
       {createModalOpen && (
         <div
           className="modal-overlay"
