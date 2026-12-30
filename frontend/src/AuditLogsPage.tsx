@@ -221,7 +221,7 @@ function AuditLogsPage() {
   }
 
   return (
-    <div className="audit-page">
+    <div className="dashboard-content audit-page">
       <section className="page-heading audit-page-heading">
         <div>
           <div className="eyebrow">
