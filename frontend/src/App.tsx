@@ -41,6 +41,7 @@ import ExecutionsPage from './ExecutionsPage'
 import RunsPage from './RunsPage'
 import DLQPage from './DLQPage'
 import AuditLogsPage from './AuditLogsPage'
+import SystemHealthPage from './SystemHealthPage'
 import './App.css'
 
 type JobStatus =
@@ -51,7 +52,7 @@ type JobStatus =
   | 'CANCELLED'
   | 'PAUSED'
 
-type ActivePage = 'overview' | 'jobs' | 'executions' | 'runs' | 'dlq' | 'audit'
+type ActivePage = 'overview' | 'jobs' | 'executions' | 'runs' | 'dlq' | 'audit' | 'system-health'
 
 interface Job {
   id: number
@@ -320,6 +321,7 @@ function App() {
     runs: 'Runs',
     dlq: 'Dead Letter Queue',
     audit: 'Audit Logs',
+    'system-health': 'System Health',
   }
 
   return (
@@ -409,10 +411,13 @@ function App() {
         <div className="nav-section">
           <span className="nav-heading">INFRASTRUCTURE</span>
 
-          <a className="nav-link" href="#system">
+          <button
+            className={`nav-link ${activePage === 'system-health' ? 'active' : ''}`}
+            onClick={() => setActivePage('system-health')}
+          >
             <Gauge size={18} />
             <span>System Health</span>
-          </a>
+          </button>
 
           <a
             className="nav-link"
@@ -1034,8 +1039,10 @@ function App() {
           <RunsPage />
         ) : activePage === 'dlq' ? (
           <DLQPage />
-        ) : (
+        ) : activePage === 'audit' ? (
           <AuditLogsPage />
+        ) : (
+          <SystemHealthPage />
         )}
       </main>
     </div>
