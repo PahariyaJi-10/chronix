@@ -36,12 +36,14 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
+
 import JobsPage from './JobsPage'
 import ExecutionsPage from './ExecutionsPage'
 import RunsPage from './RunsPage'
 import DLQPage from './DLQPage'
 import AuditLogsPage from './AuditLogsPage'
 import SystemHealthPage from './SystemHealthPage'
+import SettingsPage from './SettingsPage'
 import './App.css'
 
 type JobStatus =
@@ -52,7 +54,15 @@ type JobStatus =
   | 'CANCELLED'
   | 'PAUSED'
 
-type ActivePage = 'overview' | 'jobs' | 'executions' | 'runs' | 'dlq' | 'audit' | 'system-health'
+type ActivePage =
+  | 'overview'
+  | 'jobs'
+  | 'executions'
+  | 'runs'
+  | 'dlq'
+  | 'audit'
+  | 'system-health'
+  | 'settings'
 
 interface Job {
   id: number
@@ -322,6 +332,7 @@ function App() {
     dlq: 'Dead Letter Queue',
     audit: 'Audit Logs',
     'system-health': 'System Health',
+    settings: 'Settings',
   }
 
   return (
@@ -355,6 +366,7 @@ function App() {
           <span className="nav-heading">WORKSPACE</span>
 
           <button
+            type="button"
             className={`nav-link ${activePage === 'overview' ? 'active' : ''}`}
             onClick={() => setActivePage('overview')}
           >
@@ -363,6 +375,7 @@ function App() {
           </button>
 
           <button
+            type="button"
             className={`nav-link ${activePage === 'jobs' ? 'active' : ''}`}
             onClick={() => setActivePage('jobs')}
           >
@@ -372,6 +385,7 @@ function App() {
           </button>
 
           <button
+            type="button"
             className={`nav-link ${activePage === 'executions' ? 'active' : ''}`}
             onClick={() => setActivePage('executions')}
           >
@@ -383,6 +397,7 @@ function App() {
           </button>
 
           <button
+            type="button"
             className={`nav-link ${activePage === 'runs' ? 'active' : ''}`}
             onClick={() => setActivePage('runs')}
           >
@@ -392,6 +407,7 @@ function App() {
           </button>
 
           <button
+            type="button"
             className={`nav-link ${activePage === 'dlq' ? 'active' : ''}`}
             onClick={() => setActivePage('dlq')}
           >
@@ -400,6 +416,7 @@ function App() {
           </button>
 
           <button
+            type="button"
             className={`nav-link ${activePage === 'audit' ? 'active' : ''}`}
             onClick={() => setActivePage('audit')}
           >
@@ -412,6 +429,7 @@ function App() {
           <span className="nav-heading">INFRASTRUCTURE</span>
 
           <button
+            type="button"
             className={`nav-link ${activePage === 'system-health' ? 'active' : ''}`}
             onClick={() => setActivePage('system-health')}
           >
@@ -445,10 +463,14 @@ function App() {
         </div>
 
         <div className="sidebar-footer">
-          <a className="nav-link" href="#settings">
+          <button
+            type="button"
+            className={`nav-link ${activePage === 'settings' ? 'active' : ''}`}
+            onClick={() => setActivePage('settings')}
+          >
             <Settings size={18} />
             <span>Settings</span>
-          </a>
+          </button>
 
           <a className="nav-link" href="#help">
             <CircleHelp size={18} />
@@ -1041,6 +1063,8 @@ function App() {
           <DLQPage />
         ) : activePage === 'audit' ? (
           <AuditLogsPage />
+        ) : activePage === 'settings' ? (
+          <SettingsPage />
         ) : (
           <SystemHealthPage />
         )}
