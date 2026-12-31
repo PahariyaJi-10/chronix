@@ -22,6 +22,10 @@ import static org.junit.jupiter.api.Assertions.*;
 @SpringBootTest
 class JobRecoveryIntegrationTest {
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.divyansh.chronix.repository.WorkspaceRepository workspaceRepository;
+
+
     @Autowired
     private JobRecoveryService jobRecoveryService;
 
@@ -40,6 +44,8 @@ void runningJobWithActiveLockShouldNotBeRecovered() {
     LocalDateTime now = LocalDateTime.now();
 
     Job job = new Job();
+
+    job.setWorkspace(getOrCreateLegacyWorkspace());
     job.setName("Active Lock Recovery Test " + UUID.randomUUID());
     job.setStatus(JobStatus.RUNNING);
     job.setScheduleType(ScheduleType.ONE_TIME);
@@ -97,6 +103,8 @@ void repeatedlyAbandonedJobShouldMoveToDeadLetterQueue() {
     LocalDateTime now = LocalDateTime.now();
 
     Job job = new Job();
+
+    job.setWorkspace(getOrCreateLegacyWorkspace());
     job.setName("Repeated Crash Recovery Test " + UUID.randomUUID());
     job.setStatus(JobStatus.RUNNING);
     job.setScheduleType(ScheduleType.ONE_TIME);
@@ -219,6 +227,8 @@ void repeatedlyAbandonedJobShouldMoveToDeadLetterQueue() {
         LocalDateTime now = LocalDateTime.now();
 
         Job job = new Job();
+
+        job.setWorkspace(getOrCreateLegacyWorkspace());
         job.setName("Crash Recovery Test " + UUID.randomUUID());
         job.setStatus(JobStatus.RUNNING);
         job.setScheduleType(ScheduleType.ONE_TIME);
@@ -324,4 +334,18 @@ void repeatedlyAbandonedJobShouldMoveToDeadLetterQueue() {
             );
         }
     }
+private com.divyansh.chronix.entity.Workspace getOrCreateLegacyWorkspace() {
+    return workspaceRepository.findBySlug("legacy")
+            .orElseGet(() -> {
+                com.divyansh.chronix.entity.Workspace workspace =
+                        new com.divyansh.chronix.entity.Workspace();
+
+                workspace.setSlug("legacy");
+                workspace.setName("Legacy Chronix Workspace");
+                workspace.setSystemWorkspace(true);
+                workspace.setCreatedAt(LocalDateTime.now());
+
+                return workspaceRepository.saveAndFlush(workspace);
+            });
+}
 }

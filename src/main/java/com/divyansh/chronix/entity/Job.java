@@ -1,3 +1,4 @@
+
 package com.divyansh.chronix.entity;
 
 import jakarta.persistence.*;
@@ -54,6 +55,11 @@ public class Job {
     // Soft deletion timestamp. Null means the job is active.
     @Column(name = "deleted_at")
     private LocalDateTime deletedAt;
+
+    // Workspace that owns this job.
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "workspace_id", nullable = false)
+    private Workspace workspace;
 
     public Job() {
     }
@@ -200,5 +206,13 @@ public class Job {
 
     public void setDeletedAt(LocalDateTime deletedAt) {
         this.deletedAt = deletedAt;
+    }
+
+    public Workspace getWorkspace() {
+        return workspace;
+    }
+
+    public void setWorkspace(Workspace workspace) {
+        this.workspace = workspace;
     }
 }

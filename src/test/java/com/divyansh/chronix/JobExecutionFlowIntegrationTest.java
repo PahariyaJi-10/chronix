@@ -34,6 +34,10 @@ import static org.junit.jupiter.api.Assertions.*;
 @SpringBootTest
 class JobExecutionFlowIntegrationTest {
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.divyansh.chronix.repository.WorkspaceRepository workspaceRepository;
+
+
     @Autowired
     private JobExecutor jobExecutor;
 
@@ -928,6 +932,8 @@ class JobExecutionFlowIntegrationTest {
 
         Job job = new Job();
 
+        job.setWorkspace(getOrCreateLegacyWorkspace());
+
         job.setName(name);
         job.setStatus(JobStatus.PENDING);
         job.setScheduleType(ScheduleType.ONE_TIME);
@@ -1061,4 +1067,18 @@ class JobExecutionFlowIntegrationTest {
                 jobId
         );
     }
+private com.divyansh.chronix.entity.Workspace getOrCreateLegacyWorkspace() {
+    return workspaceRepository.findBySlug("legacy")
+            .orElseGet(() -> {
+                com.divyansh.chronix.entity.Workspace workspace =
+                        new com.divyansh.chronix.entity.Workspace();
+
+                workspace.setSlug("legacy");
+                workspace.setName("Legacy Chronix Workspace");
+                workspace.setSystemWorkspace(true);
+                workspace.setCreatedAt(LocalDateTime.now());
+
+                return workspaceRepository.saveAndFlush(workspace);
+            });
+}
 }
