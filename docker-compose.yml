@@ -11,6 +11,7 @@ services:
       SPRING_DATASOURCE_URL: jdbc:postgresql://host.docker.internal:5432/chronix
       SPRING_DATASOURCE_USERNAME: postgres
       SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD}
+      CHRONIX_JWT_SECRET: ${CHRONIX_JWT_SECRET}
       SPRING_JPA_HIBERNATE_DDL_AUTO: update
       TZ: Asia/Kolkata
       JAVA_TOOL_OPTIONS: "-Duser.timezone=Asia/Kolkata"
@@ -26,6 +27,7 @@ services:
       SPRING_DATASOURCE_URL: jdbc:postgresql://host.docker.internal:5432/chronix
       SPRING_DATASOURCE_USERNAME: postgres
       SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD}
+      CHRONIX_JWT_SECRET: ${CHRONIX_JWT_SECRET}
       SPRING_JPA_HIBERNATE_DDL_AUTO: update
       TZ: Asia/Kolkata
       JAVA_TOOL_OPTIONS: "-Duser.timezone=Asia/Kolkata"
