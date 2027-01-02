@@ -1,3 +1,4 @@
+
 package com.divyansh.chronix.service;
 
 import com.divyansh.chronix.dto.CreateJobRequest;
@@ -13,6 +14,7 @@ import com.divyansh.chronix.exception.JobNotFoundException;
 import com.divyansh.chronix.repository.JobExecutionRepository;
 import com.divyansh.chronix.repository.JobRepository;
 import com.divyansh.chronix.repository.JobRunRepository;
+import com.divyansh.chronix.service.auth.CurrentWorkspaceService;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
@@ -29,17 +31,20 @@ public class JobService {
     private final JobAuditLogService jobAuditLogService;
     private final JobRunRepository jobRunRepository;
     private final JobExecutionRepository jobExecutionRepository;
+    private final CurrentWorkspaceService currentWorkspaceService;
 
     public JobService(
             JobRepository jobRepository,
             JobAuditLogService jobAuditLogService,
             JobRunRepository jobRunRepository,
-            JobExecutionRepository jobExecutionRepository
+            JobExecutionRepository jobExecutionRepository,
+            CurrentWorkspaceService currentWorkspaceService
     ) {
         this.jobRepository = jobRepository;
         this.jobAuditLogService = jobAuditLogService;
         this.jobRunRepository = jobRunRepository;
         this.jobExecutionRepository = jobExecutionRepository;
+        this.currentWorkspaceService = currentWorkspaceService;
     }
 
     public JobResponse createJob(CreateJobRequest request) {
@@ -50,6 +55,9 @@ public class JobService {
         );
 
         Job job = new Job();
+
+        // Assign the authenticated user's workspace.
+        job.setWorkspace(currentWorkspaceService.getCurrentWorkspace());
 
         job.setName(request.getName());
         job.setType(request.getType());
@@ -118,6 +126,9 @@ public class JobService {
                         ? tag.trim()
                         : null;
 
+        Long workspaceId =
+                currentWorkspaceService.getCurrentWorkspace().getId();
+
         Page<Job> jobs = jobRepository.findJobsWithFilters(
                 searchTerm,
                 tagTerm,
@@ -125,6 +136,7 @@ public class JobService {
                 priority,
                 type,
                 scheduleType,
+                workspaceId,
                 pageable
         );
 
@@ -305,18 +317,16 @@ public class JobService {
     @Transactional
     public void deleteJob(Long id) {
 
-        Job job = jobRepository.findByIdForUpdate(id)
+        Long workspaceId =
+                currentWorkspaceService.getCurrentWorkspace().getId();
+
+        Job job = jobRepository
+                .findByIdForUpdateAndWorkspaceId(id, workspaceId)
                 .orElseThrow(() ->
                         new JobNotFoundException(
                                 "Job not found with id: " + id
                         )
                 );
-
-        if (job.getDeletedAt() != null) {
-            throw new JobNotFoundException(
-                    "Job not found with id: " + id
-            );
-        }
 
         long runningRuns =
                 jobRunRepository.countByJobIdAndStatus(
@@ -418,20 +428,19 @@ public class JobService {
 
     private Job findJob(Long id) {
 
-        Job job = jobRepository.findById(id)
+        Long workspaceId =
+                currentWorkspaceService.getCurrentWorkspace().getId();
+
+        return jobRepository
+                .findByIdAndWorkspaceIdAndDeletedAtIsNull(
+                        id,
+                        workspaceId
+                )
                 .orElseThrow(() ->
                         new JobNotFoundException(
                                 "Job not found with id: " + id
                         )
                 );
-
-        if (job.getDeletedAt() != null) {
-            throw new JobNotFoundException(
-                    "Job not found with id: " + id
-            );
-        }
-
-        return job;
     }
 
     private JobResponse toResponse(Job job) {
@@ -442,6 +451,8 @@ public class JobService {
                 job.getType(),
                 job.getStatus(),
                 job.getPriority(),
+                job.getScheduledAt(),
+                job.getPayload(),
                 job.getDependsOn() != null
                         ? job.getDependsOn().getId()
                         : null,

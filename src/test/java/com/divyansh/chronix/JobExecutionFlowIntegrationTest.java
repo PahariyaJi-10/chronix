@@ -15,14 +15,19 @@ import com.divyansh.chronix.repository.DeadLetterJobRepository;
 import com.divyansh.chronix.repository.JobExecutionRepository;
 import com.divyansh.chronix.repository.JobRepository;
 import com.divyansh.chronix.repository.JobRunRepository;
+import com.divyansh.chronix.repository.WorkspaceRepository;
 import com.divyansh.chronix.service.DeadLetterJobService;
 import com.divyansh.chronix.service.JobService;
+import com.divyansh.chronix.service.auth.CurrentWorkspaceService;
 
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -30,13 +35,13 @@ import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.when;
 
 @SpringBootTest
 class JobExecutionFlowIntegrationTest {
 
-    @org.springframework.beans.factory.annotation.Autowired
-    private com.divyansh.chronix.repository.WorkspaceRepository workspaceRepository;
-
+    @Autowired
+    private WorkspaceRepository workspaceRepository;
 
     @Autowired
     private JobExecutor jobExecutor;
@@ -62,6 +67,14 @@ class JobExecutionFlowIntegrationTest {
     @Autowired
     private JdbcTemplate jdbcTemplate;
 
+    @MockitoBean
+    private CurrentWorkspaceService currentWorkspaceService;
+
+    @BeforeEach
+    void configureTestWorkspace() {
+        when(currentWorkspaceService.getCurrentWorkspace())
+                .thenReturn(getOrCreateLegacyWorkspace());
+    }
 
     // =========================================================
     // TEST 1: Successful execution and lock release
@@ -96,7 +109,6 @@ class JobExecutionFlowIntegrationTest {
             cleanup(jobId);
         }
     }
-
 
     // =========================================================
     // TEST 2: Permanent failure and DLQ
@@ -189,7 +201,6 @@ class JobExecutionFlowIntegrationTest {
         }
     }
 
-
     // =========================================================
     // TEST 3: Failed job recovers and completes on retry
     // =========================================================
@@ -258,7 +269,6 @@ class JobExecutionFlowIntegrationTest {
         }
     }
 
-
     // =========================================================
     // TEST 4: Timeout and lock release
     // =========================================================
@@ -307,7 +317,6 @@ class JobExecutionFlowIntegrationTest {
             cleanup(jobId);
         }
     }
-
 
     // =========================================================
     // TEST 5: Repeated timeout moves job to DLQ exactly once
@@ -409,7 +418,6 @@ class JobExecutionFlowIntegrationTest {
         }
     }
 
-
     // =========================================================
     // TEST 6: Multiple workers cannot execute the same JobRun
     // simultaneously
@@ -499,7 +507,6 @@ class JobExecutionFlowIntegrationTest {
         }
     }
 
-
     // =========================================================
     // TEST 7: Soft deletion preserves execution and audit history
     // =========================================================
@@ -571,7 +578,6 @@ class JobExecutionFlowIntegrationTest {
         }
     }
 
-
     // =========================================================
     // TEST 8: Deletion rejected when JobRun is RUNNING
     // =========================================================
@@ -610,7 +616,6 @@ class JobExecutionFlowIntegrationTest {
             cleanup(jobId);
         }
     }
-
 
     // =========================================================
     // TEST 9: Deletion rejected when JobExecution is RUNNING
@@ -675,7 +680,6 @@ class JobExecutionFlowIntegrationTest {
             cleanup(jobId);
         }
     }
-
 
     // =========================================================
     // TEST 10: Deleted jobs cannot be dispatched
@@ -757,7 +761,6 @@ class JobExecutionFlowIntegrationTest {
         }
     }
 
-
     // =========================================================
     // TEST 11: Deleted jobs cannot be reprocessed from the DLQ
     // =========================================================
@@ -810,7 +813,6 @@ class JobExecutionFlowIntegrationTest {
             assertEquals(JobStatus.FAILED, failedJob.getStatus());
             assertEquals(JobRunStatus.FAILED, failedRun.getStatus());
 
-            // Confirm that exactly one DLQ record exists.
             Integer dlqCountBeforeDeletion = jdbcTemplate.queryForObject(
                     "SELECT COUNT(*) FROM dead_letter_jobs WHERE job_id = ?",
                     Integer.class,
@@ -819,7 +821,6 @@ class JobExecutionFlowIntegrationTest {
 
             assertEquals(1, dlqCountBeforeDeletion);
 
-            // Get the DLQ record ID.
             Long deadLetterJobId = jdbcTemplate.queryForObject(
                     "SELECT id FROM dead_letter_jobs WHERE job_id = ?",
                     Long.class,
@@ -837,7 +838,6 @@ class JobExecutionFlowIntegrationTest {
                     deadLetterJob.getJob().getId()
             );
 
-            // Record history counts before deletion.
             Integer runsBeforeDeletion = jdbcTemplate.queryForObject(
                     "SELECT COUNT(*) FROM job_runs WHERE job_id = ?",
                     Integer.class,
@@ -850,7 +850,6 @@ class JobExecutionFlowIntegrationTest {
                     jobId
             );
 
-            // Soft-delete the failed job.
             jobService.deleteJob(jobId);
 
             Job deletedJob = jobRepository.findById(jobId)
@@ -858,13 +857,11 @@ class JobExecutionFlowIntegrationTest {
 
             assertNotNull(deletedJob.getDeletedAt());
 
-            // Reprocessing must be rejected for a deleted parent job.
             assertThrows(
                     JobNotFoundException.class,
                     () -> deadLetterJobService.reprocessJob(deadLetterJobId)
             );
 
-            // The DLQ entry must remain available as historical data.
             assertTrue(
                     deadLetterJobRepository.existsById(deadLetterJobId),
                     "DLQ history must remain after the reprocessing attempt"
@@ -879,7 +876,6 @@ class JobExecutionFlowIntegrationTest {
 
             assertEquals(1, dlqCountAfterReprocessingAttempt);
 
-            // No additional JobRun or JobExecution should be created.
             Integer runsAfterReprocessingAttempt =
                     jdbcTemplate.queryForObject(
                             "SELECT COUNT(*) FROM job_runs WHERE job_id = ?",
@@ -904,7 +900,6 @@ class JobExecutionFlowIntegrationTest {
                     executionsAfterReprocessingAttempt
             );
 
-            // The deletion audit record must also remain.
             Integer deletedAuditCount = jdbcTemplate.queryForObject(
                     """
                     SELECT COUNT(*)
@@ -922,7 +917,6 @@ class JobExecutionFlowIntegrationTest {
             cleanup(jobId);
         }
     }
-
 
     // =========================================================
     // HELPER: Create a test Job
@@ -945,7 +939,6 @@ class JobExecutionFlowIntegrationTest {
 
         return jobRepository.saveAndFlush(job);
     }
-
 
     // =========================================================
     // HELPER: Create a test JobRun
@@ -970,7 +963,6 @@ class JobExecutionFlowIntegrationTest {
 
         return jobRunRepository.saveAndFlush(run);
     }
-
 
     // =========================================================
     // HELPER: Wait for an execution attempt to finish
@@ -1011,7 +1003,6 @@ class JobExecutionFlowIntegrationTest {
         return null;
     }
 
-
     // =========================================================
     // HELPER: Count active distributed locks
     // =========================================================
@@ -1029,7 +1020,6 @@ class JobExecutionFlowIntegrationTest {
                 jobId
         );
     }
-
 
     // =========================================================
     // HELPER: Clean up test data
@@ -1067,18 +1057,19 @@ class JobExecutionFlowIntegrationTest {
                 jobId
         );
     }
-private com.divyansh.chronix.entity.Workspace getOrCreateLegacyWorkspace() {
-    return workspaceRepository.findBySlug("legacy")
-            .orElseGet(() -> {
-                com.divyansh.chronix.entity.Workspace workspace =
-                        new com.divyansh.chronix.entity.Workspace();
 
-                workspace.setSlug("legacy");
-                workspace.setName("Legacy Chronix Workspace");
-                workspace.setSystemWorkspace(true);
-                workspace.setCreatedAt(LocalDateTime.now());
+    private com.divyansh.chronix.entity.Workspace getOrCreateLegacyWorkspace() {
+        return workspaceRepository.findBySlug("legacy")
+                .orElseGet(() -> {
+                    com.divyansh.chronix.entity.Workspace workspace =
+                            new com.divyansh.chronix.entity.Workspace();
 
-                return workspaceRepository.saveAndFlush(workspace);
-            });
-}
+                    workspace.setSlug("legacy");
+                    workspace.setName("Legacy Chronix Workspace");
+                    workspace.setSystemWorkspace(true);
+                    workspace.setCreatedAt(LocalDateTime.now());
+
+                    return workspaceRepository.saveAndFlush(workspace);
+                });
+    }
 }

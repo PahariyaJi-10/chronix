@@ -1,3 +1,4 @@
+
 package com.divyansh.chronix.repository;
 
 import com.divyansh.chronix.entity.Job;
@@ -19,6 +20,32 @@ import java.util.List;
 import java.util.Optional;
 
 public interface JobRepository extends JpaRepository<Job, Long> {
+
+    // --------------------------------------------------
+    // Workspace-scoped job lookups
+    // --------------------------------------------------
+
+    Optional<Job> findByIdAndWorkspaceIdAndDeletedAtIsNull(
+            Long id,
+            Long workspaceId
+    );
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+            SELECT j
+            FROM Job j
+            WHERE j.id = :id
+            AND j.workspace.id = :workspaceId
+            AND j.deletedAt IS NULL
+            """)
+    Optional<Job> findByIdForUpdateAndWorkspaceId(
+            @Param("id") Long id,
+            @Param("workspaceId") Long workspaceId
+    );
+
+    // --------------------------------------------------
+    // Existing scheduler locking
+    // --------------------------------------------------
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT j FROM Job j WHERE j.id = :id")
@@ -87,11 +114,19 @@ public interface JobRepository extends JpaRepository<Job, Long> {
             @Param("updatedAt") LocalDateTime updatedAt
     );
 
+    // --------------------------------------------------
+    // Existing counts
+    // --------------------------------------------------
+
     long countByStatus(JobStatus status);
 
     long countByDeletedAtIsNull();
 
     long countByDeletedAtIsNullAndStatus(JobStatus status);
+
+    // --------------------------------------------------
+    // Existing list queries
+    // --------------------------------------------------
 
     List<Job> findByStatus(JobStatus status);
 
@@ -120,6 +155,10 @@ public interface JobRepository extends JpaRepository<Job, Long> {
             JobPriority priority,
             JobType type
     );
+
+    // --------------------------------------------------
+    // Existing pagination queries
+    // --------------------------------------------------
 
     Page<Job> findAll(Pageable pageable);
 
@@ -192,10 +231,16 @@ public interface JobRepository extends JpaRepository<Job, Long> {
             Pageable pageable
     );
 
+    // --------------------------------------------------
+    // Workspace-aware filtering and pagination
+    // --------------------------------------------------
+
     @Query("""
             SELECT j
             FROM Job j
             WHERE j.deletedAt IS NULL
+
+            AND j.workspace.id = :workspaceId
 
             AND LOWER(j.name) LIKE
                 LOWER(CONCAT('%', COALESCE(:search, ''), '%'))
@@ -226,6 +271,7 @@ public interface JobRepository extends JpaRepository<Job, Long> {
             @Param("priority") JobPriority priority,
             @Param("type") JobType type,
             @Param("scheduleType") ScheduleType scheduleType,
+            @Param("workspaceId") Long workspaceId,
             Pageable pageable
     );
 }

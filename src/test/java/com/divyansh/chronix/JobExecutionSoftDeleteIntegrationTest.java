@@ -10,25 +10,30 @@ import com.divyansh.chronix.entity.ScheduleType;
 import com.divyansh.chronix.exception.JobNotFoundException;
 import com.divyansh.chronix.repository.JobExecutionRepository;
 import com.divyansh.chronix.repository.JobRepository;
+import com.divyansh.chronix.repository.WorkspaceRepository;
 import com.divyansh.chronix.service.JobExecutionService;
 import com.divyansh.chronix.service.JobService;
+import com.divyansh.chronix.service.auth.CurrentWorkspaceService;
 
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 import java.time.LocalDateTime;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.when;
 
 @SpringBootTest
 class JobExecutionSoftDeleteIntegrationTest {
 
-    @org.springframework.beans.factory.annotation.Autowired
-    private com.divyansh.chronix.repository.WorkspaceRepository workspaceRepository;
-
+    @Autowired
+    private WorkspaceRepository workspaceRepository;
 
     @Autowired
     private JobExecutionService jobExecutionService;
@@ -44,6 +49,15 @@ class JobExecutionSoftDeleteIntegrationTest {
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
+
+    @MockitoBean
+    private CurrentWorkspaceService currentWorkspaceService;
+
+    @BeforeEach
+    void configureTestWorkspace() {
+        when(currentWorkspaceService.getCurrentWorkspace())
+                .thenReturn(getOrCreateLegacyWorkspace());
+    }
 
     // =========================================================
     // TEST 1: Deleted job executions must not appear globally
@@ -82,7 +96,6 @@ class JobExecutionSoftDeleteIntegrationTest {
             cleanup(deletedJobId);
         }
     }
-
 
     // =========================================================
     // TEST 2: Deleted jobs must not contribute to global metrics
@@ -127,7 +140,6 @@ class JobExecutionSoftDeleteIntegrationTest {
         }
     }
 
-
     // =========================================================
     // TEST 3: Per-job execution APIs must reject deleted jobs
     // =========================================================
@@ -165,7 +177,6 @@ class JobExecutionSoftDeleteIntegrationTest {
         }
     }
 
-
     // =========================================================
     // HELPER: Create a job
     // =========================================================
@@ -190,7 +201,6 @@ class JobExecutionSoftDeleteIntegrationTest {
         return jobRepository.saveAndFlush(job);
     }
 
-
     // =========================================================
     // HELPER: Create a completed execution
     // =========================================================
@@ -210,7 +220,6 @@ class JobExecutionSoftDeleteIntegrationTest {
 
         jobExecutionRepository.saveAndFlush(execution);
     }
-
 
     // =========================================================
     // HELPER: Clean up test data
@@ -263,5 +272,4 @@ class JobExecutionSoftDeleteIntegrationTest {
                     return workspaceRepository.saveAndFlush(workspace);
                 });
     }
-
 }

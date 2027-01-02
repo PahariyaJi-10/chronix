@@ -1,9 +1,12 @@
+
 package com.divyansh.chronix.dto;
 
 import com.divyansh.chronix.entity.JobPriority;
 import com.divyansh.chronix.entity.JobStatus;
 import com.divyansh.chronix.entity.JobType;
 import com.divyansh.chronix.entity.ScheduleType;
+
+import java.time.LocalDateTime;
 
 public class JobResponse {
 
@@ -12,16 +15,17 @@ public class JobResponse {
     private JobType type;
     private JobStatus status;
     private JobPriority priority;
+
+    private LocalDateTime scheduledAt;
+    private String payload;
+
     private Long dependsOnJobId;
     private ScheduleType scheduleType;
     private String cronExpression;
     private String tags;
 
-    // Rate limiting
     private Integer rateLimit;
     private Integer rateLimitWindowSeconds;
-
-    // Concurrency control
     private Integer maxConcurrentExecutions;
 
     public JobResponse() {
@@ -33,19 +37,23 @@ public class JobResponse {
             JobType type,
             JobStatus status,
             JobPriority priority,
+            LocalDateTime scheduledAt,
+            String payload,
             Long dependsOnJobId,
             ScheduleType scheduleType,
             String cronExpression,
             String tags,
             Integer rateLimit,
             Integer rateLimitWindowSeconds,
-            Integer maxConcurrentExecutions) {
-
+            Integer maxConcurrentExecutions
+    ) {
         this.id = id;
         this.name = name;
         this.type = type;
         this.status = status;
         this.priority = priority;
+        this.scheduledAt = scheduledAt;
+        this.payload = payload;
         this.dependsOnJobId = dependsOnJobId;
         this.scheduleType = scheduleType;
         this.cronExpression = cronExpression;
@@ -75,6 +83,14 @@ public class JobResponse {
         return priority;
     }
 
+    public LocalDateTime getScheduledAt() {
+        return scheduledAt;
+    }
+
+    public String getPayload() {
+        return payload;
+    }
+
     public Long getDependsOnJobId() {
         return dependsOnJobId;
     }
@@ -91,8 +107,6 @@ public class JobResponse {
         return tags;
     }
 
-    // Rate limiting getters
-
     public Integer getRateLimit() {
         return rateLimit;
     }
@@ -100,8 +114,6 @@ public class JobResponse {
     public Integer getRateLimitWindowSeconds() {
         return rateLimitWindowSeconds;
     }
-
-    // Concurrency control getter
 
     public Integer getMaxConcurrentExecutions() {
         return maxConcurrentExecutions;
